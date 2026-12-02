@@ -51,13 +51,13 @@ pub(super) fn open(window: &Arc<Window>, layers: u32) -> Result<(Opened, Shared)
         xr: presenter,
         target: None,
         hud: None,
-        debug_x: false,
-        debug_polls: 0,
         menu_since: None,
         menu_toggled: false,
         room_centre: None,
         y_since: None,
         y_held: false,
+        snap_latched: false,
+        snapped_at: None,
     };
     let opened = Opened {
         instance,
@@ -76,8 +76,6 @@ pub(super) struct Presenter {
     target: Option<wgpu::Texture>,
     /// The HUD and menus' own transparent frame, shown on a panel in front of the head.
     hud: Option<wgpu::Texture>,
-    debug_x: bool,
-    debug_polls: u32,
     /// Since when ☰ is held, and whether this hold already switched the mode.
     menu_since: Option<std::time::Instant>,
     menu_toggled: bool,
@@ -86,12 +84,11 @@ pub(super) struct Presenter {
     /// Since when Y is held, and whether this hold already opened the chat.
     y_since: Option<std::time::Instant>,
     y_held: bool,
+    /// Snap turning: the stick has turned once and must come back before the next step, and
+    /// when the last step was (the vignette shows a moment).
+    snap_latched: bool,
+    snapped_at: Option<std::time::Instant>,
 }
-
-/// Diagnostics for the eyes' views: 0 tracked, 1 tracked without the head's position,
-/// 2 tracked with a centred lens, 3 the flat screen's view in both eyes.
-static SHOTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-static DEBUG_MODE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 impl Presenter {
     pub(super) fn has_session(&self) -> bool {
@@ -134,17 +131,6 @@ impl Presenter {
         let queue = (*renderer.queue).clone();
         let config = &renderer.config;
         let aspect = config.width as f32 / config.height as f32;
-        // Diagnostics: a file `xr-mode` in the game's home holding 0..3 picks `DEBUG_MODE`.
-        self.debug_polls = self.debug_polls.wrapping_add(1);
-        if self.debug_polls % 30 == 0
-            && let Some(home) = std::env::var_os("HORIZON_HOME")
-            && let Ok(text) = std::fs::read_to_string(std::path::Path::new(&home).join("xr-mode"))
-            && let Ok(mode) = text.trim().parse::<u32>()
-            && mode != DEBUG_MODE.load(std::sync::atomic::Ordering::Relaxed)
-        {
-            DEBUG_MODE.store(mode, std::sync::atomic::Ordering::Relaxed);
-            log::info!("Horizon OpenXR: debug view mode {mode}");
-        }
         let mut controllers = self.xr.controllers();
         // Holding ☰ switches QuestCraft and Precision mode; a short press is still Start (pause),
         // sent when it lets go.
@@ -155,7 +141,11 @@ impl Presenter {
                 let questcraft = crate::android_runtime::toggle_xr_controller_mode();
                 log::info!(
                     "Horizon OpenXR: {} mode",
-                    if questcraft { "QuestCraft" } else { "Precision" }
+                    if questcraft {
+                        "QuestCraft"
+                    } else {
+                        "Precision"
+                    }
                 );
             }
             controllers.menu = false;
@@ -174,8 +164,36 @@ impl Presenter {
         } else if self.y_since.take().is_some() && !std::mem::take(&mut self.y_held) {
             controllers.y = true;
         }
-        // The right controller's aim, as yaw and pitch like the head's.
-        let aim = self.xr.aims()[1].map(|pose| {
+        for (hand, amplitude, seconds) in crate::android_runtime::take_xr_vibrations() {
+            self.xr.vibrate(hand, amplitude, seconds);
+        }
+        let settings = crate::xr_settings::get();
+        // The main hand (the game's Main Hand): its controller aims, swings and attacks.
+        let main = usize::from(!crate::xr_settings::main_hand_left());
+        if main == 0 {
+            controllers.triggers.swap(0, 1);
+        }
+        // Snap turning: a push of the right stick turns the body one step; it comes back to
+        // the middle before the next.
+        if let crate::xr_settings::Turn::Snap(step) = settings.turn {
+            let x = controllers.right_stick[0];
+            if !self.snap_latched && x.abs() > 0.7 {
+                self.snap_latched = true;
+                self.snapped_at = Some(std::time::Instant::now());
+                crate::android_runtime::xr_turn_body(f32::from(step) * x.signum());
+            } else if x.abs() < 0.3 {
+                self.snap_latched = false;
+            }
+            controllers.right_stick[0] = 0.0;
+        }
+        let moving = controllers.left_stick[0].hypot(controllers.left_stick[1]) > 0.15
+            || controllers.right_stick[0].abs() > 0.15
+            || self
+                .snapped_at
+                .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(250));
+        let vignette = settings.vignette && moving;
+        // The main controller's aim, as yaw and pitch like the head's.
+        let aim = self.xr.aims()[main].map(|pose| {
             let q = pose.orientation;
             let f = glam::Quat::from_xyzw(q.x, q.y, q.z, q.w) * glam::Vec3::NEG_Z;
             [
@@ -205,8 +223,8 @@ impl Presenter {
                 [p.x, p.y, p.z, q.x, q.y, q.z, q.w]
             })
         }));
-        // The swing's tool tip, 30 cm out of the right controller (QuestCraft mode).
-        let tip = self.xr.aims()[1]
+        // The swing's tool tip, 30 cm out of the main controller (QuestCraft mode).
+        let tip = self.xr.aims()[main]
             .filter(|_| crate::android_runtime::xr_controller_mode())
             .map(|pose| {
                 let (p, q) = (pose.position, pose.orientation);
@@ -222,7 +240,8 @@ impl Presenter {
         );
         // What the HUD shows outside menus (in the HUD frame's pixels): the hotbar with the
         // bars above it for the wrist (182 by 52 GUI pixels at the bottom's centre), the
-        // crosshair (16 square at the centre) while the head aims, and the chat's lines.
+        // crosshair (16 square at the centre) while the head aims, and the band above the
+        // hotbar with the chat's lines and the action bar.
         let ui = {
             let (w, h) = (renderer.config.width as f32, renderer.config.height as f32);
             let s = frame.hud.scale.max(1.0);
@@ -230,7 +249,10 @@ impl Presenter {
                 let x = x.clamp(0.0, w - 1.0);
                 let y = y.clamp(0.0, h - 1.0);
                 xr::Rect2Di {
-                    offset: xr::Offset2Di { x: x as i32, y: y as i32 },
+                    offset: xr::Offset2Di {
+                        x: x as i32,
+                        y: y as i32,
+                    },
                     extent: xr::Extent2Di {
                         width: rw.min(w - x).max(1.0) as i32,
                         height: rh.min(h - y).max(1.0) as i32,
@@ -248,10 +270,12 @@ impl Presenter {
                 }),
                 // The chat's lines end `XR_CHAT_LIFT` above vanilla's 40 from the bottom,
                 // clear of the wrist's crop; ten lines and their backgrounds above that.
+                vignette,
                 chat: (!menu).then(|| {
                     let bottom = h - (40.0 + crate::chat::XR_CHAT_LIFT) * s;
-                    let (cw, ch) = (340.0 * s, 100.0 * s);
-                    rect(0.0, bottom - ch, cw, ch + 2.0 * s)
+                    // The whole width: the action bar (centred, 68 up) shows there too.
+                    let ch = 100.0 * s;
+                    rect(0.0, bottom - ch, w, ch + 2.0 * s)
                 }),
             }
         };
@@ -268,27 +292,10 @@ impl Presenter {
                 let (renderer, target, _) = &mut *state;
                 // A flat panel (title screen, lost tracking) keeps its HUD; stereo eyes leave
                 // it to the HUD panel.
-                // 4: the flat view with its HUD drawn in (as a panel frame); 5: one picture a
-                // frame, the second eye showing the first's; 6: no flat terrain lists;
-                // 7: 4 and 5 together.
-                // +10: GPU culling and the visibility buffer on for the eyes too.
-                let mode = DEBUG_MODE.load(std::sync::atomic::Ordering::Relaxed);
-                super::XR_GPU_CULLING.store(mode >= 10, std::sync::atomic::Ordering::Relaxed);
-                let mode = mode % 10;
                 let eye_index = eye_calls;
                 eye_calls += 1;
-                if (mode == 5 || mode == 7) && eye_index % 2 == 1 {
-                    return Ok(target.as_ref().map(|t| t.clone()));
-                }
-                let located = if mode == 4 || mode == 7 { None } else { located };
                 let hud_apart = located.is_some();
                 let view = match located {
-                    Some(_) if mode == 3 => renderer.screen_view(
-                        frame.fov_degrees,
-                        frame.yaw,
-                        frame.pitch,
-                        frame.depth_far,
-                    ),
                     Some(located) => {
                         let p = located.pose.position;
                         let q = located.pose.orientation;
@@ -301,18 +308,13 @@ impl Presenter {
                             let yaw = f.x.atan2(-f.z).to_degrees();
                             let pitch = -f.y.clamp(-1.0, 1.0).asin().to_degrees();
                             crate::android_runtime::set_xr_head(Some([yaw, pitch]));
+                            crate::android_runtime::set_xr_head_rotation([q.x, q.y, q.z, q.w]);
                         }
                         // The eyes turn with the body; the head's own turn is the pose's.
-                        let body = crate::android_runtime::xr_body_yaw()
-                            .unwrap_or(frame.yaw);
-                        let position = if mode == 1 {
-                            glam::Vec3::ZERO
-                        } else {
-                            glam::Vec3::new(p.x, p.y, p.z)
-                        };
-                        let mut view = View::tracked(
+                        let body = crate::android_runtime::xr_body_yaw().unwrap_or(frame.yaw);
+                        View::tracked(
                             [body, 0.0],
-                            position,
+                            glam::Vec3::new(p.x, p.y, p.z),
                             glam::Quat::from_xyzw(q.x, q.y, q.z, q.w),
                             [
                                 fov.angle_left,
@@ -322,16 +324,7 @@ impl Presenter {
                             ],
                             size[0] as f32 / size[1] as f32,
                             frame.depth_far,
-                        );
-                        if mode == 2 {
-                            let fov_y = 2.0 * view.tan_half_fov.atan();
-                            view.projection = super::world_projection(
-                                fov_y.to_degrees(),
-                                view.aspect,
-                                frame.depth_far,
-                            );
-                        }
-                        view
+                        )
                     }
                     None => renderer.screen_view(
                         frame.fov_degrees,
@@ -353,36 +346,7 @@ impl Presenter {
                     **target = Some(Renderer::offscreen_target(&renderer.device, &config));
                 }
                 let texture = target.as_ref().unwrap();
-                // Diagnostics: a file `xr-shot` in the game's home saves this eye's picture
-                // (xr-eye-<n>.png) and is removed.
-                if let Some(home) = std::env::var_os("HORIZON_HOME") {
-                    let home = std::path::PathBuf::from(home);
-                    let trigger = home.join("xr-shot");
-                    if trigger.exists() {
-                        let n = SHOTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        if n % 2 == 1 {
-                            let _ = std::fs::remove_file(&trigger);
-                        }
-                        let path = home.join(format!("xr-eye-{n}.png"));
-                        log::info!("Horizon OpenXR: saving eye picture {}", path.display());
-                        renderer.screenshot = Some(super::ScreenshotRequest {
-                            path,
-                            size: None,
-                            scaled: false,
-                            background: false,
-                        });
-                    }
-                }
-                let flat_on = renderer.flat_on;
-                if mode == 6 {
-                    renderer.flat_on = false;
-                }
-                let drawn = renderer.draw_xr_view(frame, view, texture, hud_apart);
-                renderer.flat_on = flat_on;
-                let drawn = drawn?;
-                if let Some(result) = renderer.screenshot_result.take() {
-                    log::info!("Horizon OpenXR: eye picture: {result:?}");
-                }
+                let drawn = renderer.draw_xr_view(frame, view, texture, hud_apart)?;
                 renderer.queue.wait();
                 Ok(drawn.then(|| texture.clone()))
             },
@@ -450,7 +414,10 @@ fn pad_from(c: xr::Controllers) -> crate::gamepad::PadState {
     pad.set(Button::RightBumper, c.grips[1]);
     // Sprint: the stick's click, or (Vivecraft's auto-sprint) the stick pushed almost all the
     // way forward.
-    pad.set(Button::LeftStick, c.stick_clicks[0] || c.left_stick[1] >= 0.9);
+    pad.set(
+        Button::LeftStick,
+        c.stick_clicks[0] || c.left_stick[1] >= 0.9,
+    );
     pad.set(Button::RightStick, c.stick_clicks[1]);
     pad
 }

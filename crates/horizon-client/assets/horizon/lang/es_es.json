@@ -1045,5 +1045,21 @@
   "horizon.studio.topbar.add_marker": "Añadir marcador",
   "horizon.studio.topbar.clear_keyframes": "🗑 Borrar fotogramas clave",
   "horizon.studio.topbar.timeline_hud": "⏱ Línea de tiempo",
-  "horizon.studio.topbar.split_scene": "Dividir escena"
+  "horizon.studio.topbar.split_scene": "Dividir escena",
+  "horizon.vr.title": "Realidad virtual",
+  "horizon.vr.mode": "Controles",
+  "horizon.vr.mode.questcraft": "QuestCraft",
+  "horizon.vr.mode.precision": "Precisión",
+  "horizon.vr.mode.questcraft.now": "Modo QuestCraft: apunta con las manos",
+  "horizon.vr.mode.precision.now": "Modo Precisión: apunta con la cabeza",
+  "horizon.vr.mode.tooltip": "QuestCraft: los mandos apuntan, minan y golpean; mover el brazo ataca. Precisión: apuntas con la cabeza, con mira. Mantén ☰ para cambiar mientras juegas.",
+  "horizon.vr.main_hand": "Mano principal",
+  "horizon.vr.main_hand.tooltip": "La mano que lleva el objeto principal, apunta y ataca (la Mano principal del juego).",
+  "horizon.vr.turn": "Giro",
+  "horizon.vr.turn.smooth": "Suave",
+  "horizon.vr.turn.tooltip": "Cómo te gira la palanca derecha: de forma continua o a saltos (a algunos jugadores les marea menos).",
+  "horizon.vr.vignette": "Viñeta de confort",
+  "horizon.vr.vignette.tooltip": "Oscurece los bordes de la vista mientras te mueves o giras con la palanca, para marear menos.",
+  "horizon.vr.haptics": "Vibración",
+  "horizon.vr.haptics.tooltip": "Los mandos vibran al golpear, al minar y al recibir daño."
 }

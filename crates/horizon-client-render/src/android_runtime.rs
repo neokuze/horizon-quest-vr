@@ -50,8 +50,6 @@ pub fn set_xr_aim(aim: Option<[f32; 2]>) {
     lock(&XR_LOOK).aim = aim;
 }
 
-/// QuestCraft mode by default, so VR plays with the hands from the start.
-static XR_CONTROLLER_MODE: AtomicBool = AtomicBool::new(true);
 static XR_MENU: AtomicBool = AtomicBool::new(false);
 
 /// A screen is open (pause, inventory, a container...): VR shows it on a panel in the room.
@@ -66,12 +64,112 @@ pub fn xr_menu_open() -> bool {
 /// VR's QuestCraft mode: the right controller aims, breaks and places, without the
 /// crosshair (the default); otherwise (Precision mode) the head does, with the crosshair.
 pub fn xr_controller_mode() -> bool {
-    XR_CONTROLLER_MODE.load(Ordering::Relaxed) && xr_active()
+    crate::xr_settings::get().questcraft && xr_active()
 }
 
 /// Switch between QuestCraft and Precision mode; returns the new one (true: QuestCraft).
 pub fn toggle_xr_controller_mode() -> bool {
-    !XR_CONTROLLER_MODE.fetch_xor(true, Ordering::Relaxed)
+    let mut now = false;
+    crate::xr_settings::update(|s| {
+        s.questcraft = !s.questcraft;
+        now = s.questcraft;
+    });
+    XR_MODE_NOTICE.store(true, Ordering::Relaxed);
+    xr_vibrate(XrHand::Both, 0.5, 0.08);
+    now
+}
+
+static XR_MODE_NOTICE: AtomicBool = AtomicBool::new(false);
+
+/// The mode switched (holding ☰) since the last call: the game says which on the action bar.
+pub fn take_xr_mode_notice() -> bool {
+    XR_MODE_NOTICE.swap(false, Ordering::Relaxed)
+}
+
+/// Which controller vibrates: the main hand's (the game's Main Hand), the other, or both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum XrHand {
+    Main,
+    Off,
+    Both,
+}
+
+static XR_VIBRATIONS: Mutex<Vec<(XrHand, f32, f32)>> = Mutex::new(Vec::new());
+
+/// Vibrate a controller at `amplitude` (0 to 1) for `seconds`, unless VR's vibration is off.
+pub fn xr_vibrate(hand: XrHand, amplitude: f32, seconds: f32) {
+    if crate::xr_settings::get().haptics {
+        lock(&XR_VIBRATIONS).push((hand, amplitude, seconds));
+    }
+}
+
+/// The vibrations asked for since the last call, as (controller: 0 left, 1 right, amplitude,
+/// seconds).
+pub fn take_xr_vibrations() -> Vec<(usize, f32, f32)> {
+    let main = usize::from(!crate::xr_settings::main_hand_left());
+    let mut out = Vec::new();
+    for (hand, amplitude, seconds) in std::mem::take(&mut *lock(&XR_VIBRATIONS)) {
+        match hand {
+            XrHand::Main => out.push((main, amplitude, seconds)),
+            XrHand::Off => out.push((1 - main, amplitude, seconds)),
+            XrHand::Both => out.extend([(0, amplitude, seconds), (1, amplitude, seconds)]),
+        }
+    }
+    out
+}
+
+static XR_FEEDBACK: Mutex<(Option<u32>, Option<f32>)> = Mutex::new((None, None));
+
+/// Once a frame in VR: the mining's ticks on its block and the player's health. A tap in the
+/// main hand every fourth tick of mining, and both hands buzz when the health drops.
+pub fn xr_feel(mining_ticks: Option<u32>, health: Option<f32>) {
+    if !xr_active() {
+        return;
+    }
+    let mut last = lock(&XR_FEEDBACK);
+    if let Some(ticks) = mining_ticks
+        && last.0 != Some(ticks)
+        && ticks % 4 == 1
+    {
+        xr_vibrate(XrHand::Main, 0.25, 0.02);
+    }
+    if let (Some(now), Some(before)) = (health, last.1)
+        && now < before - 0.01
+    {
+        let strength = (0.4 + (before - now) / 10.0).min(1.0);
+        xr_vibrate(XrHand::Both, strength, 0.12);
+    }
+    *last = (mining_ticks, health);
+}
+
+static XR_HEAD_ROTATION: Mutex<[f32; 4]> = Mutex::new([0.0, 0.0, 0.0, 1.0]);
+
+/// The headset's orientation (x, y, z, w) in its space this frame.
+pub fn set_xr_head_rotation(q: [f32; 4]) {
+    *lock(&XR_HEAD_ROTATION) = q;
+}
+
+/// VR's pose for others to see (Vivecraft's network): the head and the main and off hands, each
+/// as a position from the eyes and an orientation, in the world's axes (turned with the body);
+/// `None` outside VR. The hands are `None` where a controller doesn't track.
+pub fn xr_world_pose() -> Option<(glam::Quat, [Option<glam::Mat4>; 2])> {
+    if !xr_active() {
+        return None;
+    }
+    let body = xr_body_yaw()?;
+    let turn = crate::camera::view_matrix(body, 0.0).inverse();
+    let [x, y, z, w] = *lock(&XR_HEAD_ROTATION);
+    let head = glam::Quat::from_mat4(&turn) * glam::Quat::from_xyzw(x, y, z, w);
+    let hands = xr_hand_matrices_any(true);
+    let main = usize::from(!crate::xr_settings::main_hand_left());
+    Some((head.normalize(), [hands[main], hands[1 - main]]))
+}
+
+/// Snap turning: turn the body by `degrees` (positive to the right) at once.
+pub fn xr_turn_body(degrees: f32) {
+    if let Some(body) = lock(&XR_LOOK).body.as_mut() {
+        *body += degrees;
+    }
 }
 
 /// VR: the player's look from the head (Vivecraft-like): the body's yaw, which the stick
@@ -82,7 +180,9 @@ pub fn xr_look(yaw: f32, _pitch: f32) -> Option<(f32, f32)> {
     let [head_yaw, head_pitch] = look.head?;
     // The player looks (and walks) where the head does; QuestCraft mode aims from the hand
     // (`Game::aim`), not by turning the player.
-    let turned = look.last.map_or(0.0, |last| (yaw - last + 180.0).rem_euclid(360.0) - 180.0);
+    let turned = look
+        .last
+        .map_or(0.0, |last| (yaw - last + 180.0).rem_euclid(360.0) - 180.0);
     let body = look.body.get_or_insert(yaw - head_yaw);
     *body += turned;
     let yaw = *body + head_yaw;
@@ -117,7 +217,21 @@ pub fn set_xr_hands(hands: [Option<[f32; 7]>; 2]) {
 /// matrices (the aim's space: -Z where it points), turned with the body; `None` outside
 /// that mode or for a controller that doesn't track.
 pub fn xr_hand_matrices() -> [Option<glam::Mat4>; 2] {
-    if !xr_controller_mode() {
+    xr_hand_matrices_any(false)
+}
+
+/// The main hand's controller matrix (the game's Main Hand), as [`xr_hand_matrices`].
+pub fn xr_main_hand_matrix() -> Option<glam::Mat4> {
+    xr_hand_matrices()[usize::from(!crate::xr_settings::main_hand_left())]
+}
+
+/// As [`xr_hand_matrices`], in Precision mode too when `any_mode` (gestures read the hands
+/// whichever hand aims).
+pub fn xr_hand_matrices_any(any_mode: bool) -> [Option<glam::Mat4>; 2] {
+    if !xr_active() {
+        return [None; 2];
+    }
+    if !any_mode && !xr_controller_mode() {
         return [None; 2];
     }
     let Some(body) = xr_body_yaw() else {
@@ -156,11 +270,23 @@ pub fn add_xr_swing_tip(tip: Option<glam::Vec3>) {
         return;
     };
     s.tips.push_back((now, tip));
-    while s.tips.front().is_some_and(|(t, _)| now - *t > std::time::Duration::from_millis(330)) {
+    while s
+        .tips
+        .front()
+        .is_some_and(|(t, _)| now - *t > std::time::Duration::from_millis(330))
+    {
         s.tips.pop_front();
     }
-    let path: f32 = s.tips.iter().zip(s.tips.iter().skip(1)).map(|(a, b)| a.1.distance(b.1)).sum();
-    let span = s.tips.front().map_or(0.0, |(t, _)| (now - *t).as_secs_f32());
+    let path: f32 = s
+        .tips
+        .iter()
+        .zip(s.tips.iter().skip(1))
+        .map(|(a, b)| a.1.distance(b.1))
+        .sum();
+    let span = s
+        .tips
+        .front()
+        .map_or(0.0, |(t, _)| (now - *t).as_secs_f32());
     let fast = span > 0.05 && path / span > 2.5;
     if fast && !s.fast {
         s.pending = true;
@@ -250,10 +376,88 @@ pub fn take_xr_pointer() -> XrPointer {
 /// The VR controllers as a pad (see [`set_xr_pad`]).
 pub fn xr_pad() -> PadState {
     let mut pad = *lock(&XR_PAD);
-    if lock(&XR_SWING).attack_until.is_some_and(|t| std::time::Instant::now() < t) {
+    let now = std::time::Instant::now();
+    if lock(&XR_SWING).attack_until.is_some_and(|t| now < t) {
         pad.triggers[1] = 1.0;
     }
+    let gesture = lock(&XR_GESTURE_PRESS);
+    if gesture.use_until.is_some_and(|t| now < t) {
+        pad.triggers[0] = 1.0;
+    }
+    if gesture.inventory_until.is_some_and(|t| now < t) {
+        pad.set(crate::gamepad::Button::North, true);
+    }
     pad
+}
+
+/// What the gestures press, until when.
+#[derive(Default)]
+struct GesturePress {
+    use_until: Option<std::time::Instant>,
+    inventory_until: Option<std::time::Instant>,
+}
+
+static XR_GESTURE_PRESS: Mutex<GesturePress> = Mutex::new(GesturePress {
+    use_until: None,
+    inventory_until: None,
+});
+
+/// A gesture holds use (the left trigger's role) a moment: food at the mouth.
+pub fn xr_use_for(duration: std::time::Duration) {
+    lock(&XR_GESTURE_PRESS).use_until = Some(std::time::Instant::now() + duration);
+}
+
+/// A gesture taps the inventory's button: the hand over the shoulder (the backpack).
+pub fn xr_tap_inventory() {
+    lock(&XR_GESTURE_PRESS).inventory_until =
+        Some(std::time::Instant::now() + std::time::Duration::from_millis(120));
+}
+
+/// Where each hand (left, right) is around the head, in VR: at the mouth (in front of the
+/// chin, within reach of eating) or over the shoulder behind the head (the backpack).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct XrGestures {
+    pub mouth: [bool; 2],
+    pub backpack: [bool; 2],
+}
+
+/// The hands' gestures this frame, or `None` outside VR.
+pub fn xr_gestures() -> Option<XrGestures> {
+    let yaw = lock(&XR_LOOK).head?[0].to_radians();
+    // The head's forward and right on the floor (the tracking space, -Z ahead at start).
+    let forward = glam::Vec3::new(yaw.sin(), 0.0, -yaw.cos());
+    let right = glam::Vec3::new(yaw.cos(), 0.0, yaw.sin());
+    let hands = *lock(&XR_HANDS);
+    let mut out = XrGestures::default();
+    for (i, hand) in hands.iter().enumerate() {
+        let Some([x, y, z, ..]) = *hand else { continue };
+        let at = glam::Vec3::new(x, y, z);
+        let (ahead, aside) = (at.dot(forward), at.dot(right));
+        out.mouth[i] =
+            (-0.02..0.2).contains(&ahead) && (-0.25..-0.03).contains(&y) && aside.abs() < 0.12;
+        out.backpack[i] = ahead < -0.05 && (-0.3..0.35).contains(&y);
+    }
+    Some(out)
+}
+
+/// The two hands' positions (left, right) around the head's centre, the headset's space.
+pub fn xr_hand_positions() -> [Option<glam::Vec3>; 2] {
+    lock(&XR_HANDS).map(|h| h.map(|[x, y, z, ..]| glam::Vec3::new(x, y, z)))
+}
+
+/// Look along `dir` (the headset's space, as the hands' positions) turned with the body: the
+/// player's yaw and pitch for it, which VR's look keeps (the stick doesn't see it as a turn).
+pub fn xr_look_along(dir: glam::Vec3) -> Option<(f32, f32)> {
+    let dir = dir.normalize_or_zero();
+    if dir == glam::Vec3::ZERO {
+        return None;
+    }
+    let mut look = lock(&XR_LOOK);
+    let body = look.body?;
+    let yaw = body + dir.x.atan2(-dir.z).to_degrees();
+    let pitch = -dir.y.clamp(-1.0, 1.0).asin().to_degrees();
+    look.last = Some(yaw);
+    Some((yaw, pitch))
 }
 
 /// The VR headset's controllers (OpenXR) as a pad, set once per frame by the renderer. Using

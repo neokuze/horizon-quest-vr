@@ -1227,5 +1227,21 @@
   "horizon.perf.copy_hover": "Copy the link.",
   "horizon.perf.retry_button": "[Retry]",
   "horizon.perf.retry_hover": "Try the upload again. The profile is still saved on your computer.",
-  "horizon.perf.link_hover": "Open the shared profile in your browser."
+  "horizon.perf.link_hover": "Open the shared profile in your browser.",
+  "horizon.vr.title": "VR",
+  "horizon.vr.mode": "Controls",
+  "horizon.vr.mode.questcraft": "QuestCraft",
+  "horizon.vr.mode.precision": "Precision",
+  "horizon.vr.mode.questcraft.now": "QuestCraft mode: aim with your hands",
+  "horizon.vr.mode.precision.now": "Precision mode: aim with your head",
+  "horizon.vr.mode.tooltip": "QuestCraft: the controllers aim, mine and hit, swinging your arm attacks. Precision: your head aims, with the crosshair. Hold ☰ to switch while playing.",
+  "horizon.vr.main_hand": "Main Hand",
+  "horizon.vr.main_hand.tooltip": "The hand that holds the main item, aims and attacks (the game's Main Hand).",
+  "horizon.vr.turn": "Turning",
+  "horizon.vr.turn.smooth": "Smooth",
+  "horizon.vr.turn.tooltip": "How the right stick turns you: smoothly, or in steps (more comfortable for some players).",
+  "horizon.vr.vignette": "Comfort Vignette",
+  "horizon.vr.vignette.tooltip": "Darkens the edges of the view while you move or turn with the stick, to ease motion sickness.",
+  "horizon.vr.haptics": "Vibration",
+  "horizon.vr.haptics.tooltip": "The controllers vibrate when you hit, mine and take damage."
 }

@@ -2683,12 +2683,7 @@ impl Renderer {
             None => {
                 let _step = crate::spans::startup::step("renderer.open_device");
                 #[cfg(all(target_os = "android", feature = "vr"))]
-                // Diagnostics: a file `xr-off` in the game's home starts without OpenXR.
-                let xr_off = std::env::var_os("HORIZON_HOME")
-                    .is_some_and(|h| std::path::Path::new(&h).join("xr-off").exists());
-                #[cfg(all(target_os = "android", feature = "vr"))]
                 let xr_device = if !offscreen
-                    && !xr_off
                     && matches!(api.with_env(), GraphicsApi::Auto | GraphicsApi::Vulkan)
                 {
                     match openxr::open(&window, layers) {
@@ -2742,12 +2737,7 @@ impl Renderer {
             // VR: the headset shows each eye's SDR image; the window's HDR output (a layered
             // frame the eyes' path doesn't compose) stays off.
             #[cfg(all(target_os = "android", feature = "vr"))]
-            let hdr_output = hdr_output.filter(|_| {
-                xr.is_none()
-                    // Diagnostics: a file `xr-hdr` in the game's home keeps it on.
-                    || std::env::var_os("HORIZON_HOME")
-                        .is_some_and(|h| std::path::Path::new(&h).join("xr-hdr").exists())
-            });
+            let hdr_output = hdr_output.filter(|_| xr.is_none());
             if previous.is_none() {
                 log::info!(
                     "Horizon renderer: HDR output {}",
@@ -8008,25 +7998,6 @@ impl Renderer {
         if self.device_lost() {
             return Err("the graphics device was lost".into());
         }
-        // Diagnostics: without OpenXR, a file `xr-shot` in the game's home saves the frame.
-        #[cfg(target_os = "android")]
-        if self.screenshot.is_none()
-            && let Some(home) = std::env::var_os("HORIZON_HOME")
-        {
-            let home = std::path::PathBuf::from(home);
-            #[cfg(feature = "vr")]
-            let flat = self.xr.is_none();
-            #[cfg(not(feature = "vr"))]
-            let flat = true;
-            if flat && std::fs::remove_file(home.join("xr-shot")).is_ok() {
-                self.screenshot = Some(ScreenshotRequest {
-                    path: home.join("flat-shot.png"),
-                    size: None,
-                    scaled: false,
-                    background: false,
-                });
-            }
-        }
         let saved = self.screenshot_saves.finished();
         self.saved_screenshots.extend(saved);
         if let Some(request) = self.capture.take() {
@@ -8761,7 +8732,7 @@ impl Renderer {
         // VR eyes: the CPU's lists (the GPU pass and the visibility buffer drop the terrain
         // under a tracked, off-centre eye).
         let mut gpu_frame = self.gpu_culling.is_some()
-            && (!self.xr_eye() || XR_GPU_CULLING.load(std::sync::atomic::Ordering::Relaxed))
+            && !self.xr_eye()
             && !frame.title
             && !pack_terrain
             && shadow_view.is_none()
@@ -8786,6 +8757,1360 @@ impl Renderer {
         // The walk reads the graph GPU culling is given (checked after it).
         #[cfg(debug_assertions)]
         let graph_given = self.occlusion.generation();
+        if gpu_frame && let Some(gpu) = &mut self.gpu_culling {
+            let input = gpu_culling::FrameInputs {
+                camera,
+                min_y: self.sections.min_y(),
+                sections: self.layout.sections() as i32,
+                radius,
+                frustum: &view,
+                reach: self.occlusion.reach().filter(|_| culling),
+                eye,
+                view_proj: jittered,
+                occlude: self.cull_on,
+            };
+            let prepared = crate::spans::time("gpu culling", || {
+                gpu.prepare(
+                    &self.device,
+                    &self.queue,
+                    &mut self.uploads,
+                    &mut encoder,
+                    &input,
+                    self.own_timing.as_mut(),
+                )
+            });
+            // A frame whose planes leave the test's integers (the camera millions of blocks
+            // above or below the level), or whose eye is not a number, is the CPU's.
+            gpu_frame = prepared == gpu_culling::Prepared::Gpu;
+            if prepared == gpu_culling::Prepared::OutOfMemory {
+                log::warn!(
+                    "Horizon renderer: GPU culling off until the next start: its buffers do not fit in video memory"
+                );
+                self.offer_gpu_culling(crate::graphics::GpuCullingOffer::OutOfMemory);
+                let _ = self.set_gpu_culling(false);
+            }
+        }
+        self.gpu_frame = gpu_frame;
+        let reachable = &self.occlusion;
+        let cutout = &self.lod_cutout;
+        // Sections fading out (`leave_section`) are past the render distance:
+        // drawn there until they have, or they popped out at once.
+        self.lod_leaving_scratch.clear();
+        self.lod_leaving_scratch
+            .extend(self.lod_leaving.iter().map(|&((x, _, z), _)| (x, z)));
+        let leaving = &self.lod_leaving_scratch;
+        let mut visible = std::mem::take(&mut self.visible);
+        visible.clear();
+        crate::spans::time("visibility", || {
+            // GPU culling draws the solid quads of the near whole sections it has records of:
+            // within the render distance the walk lists only those with translucent quads,
+            // without a record or fading (`SectionGpu::listed`).
+            self.sections.walk(
+                camera,
+                radius,
+                &Frusta(view, mirror),
+                |k| !culling || reachable.contains(k),
+                |x, z| {
+                    (!cutout.is_empty() && cutout.contains(&(x, z)))
+                        || (!leaving.is_empty() && leaving.contains(&(x, z)))
+                },
+                gpu_frame,
+                &mut visible,
+            )
+        });
+        #[cfg(debug_assertions)]
+        assert!(
+            !gpu_frame || self.occlusion.generation() == graph_given,
+            "the walk reads the graph GPU culling was given"
+        );
+        let now = std::time::Instant::now();
+        let mut visible_lods = std::mem::take(&mut self.visible_lods);
+        visible_lods.clear();
+        if frame.title {
+            visible.clear();
+        } else {
+            visible_lods.extend(
+                self.lods
+                    .iter()
+                    .filter_map(|(&key, tile)| tile.visible(key, camera, &view, now)),
+            );
+            visible_lods.sort_unstable_by_key(|v| (v.distance, v.key));
+        }
+        let mut shadow_visible = std::mem::take(&mut self.shadow_visible);
+        shadow_visible.clear();
+        if let Some(v) = &shadow_view {
+            let radius = (frame.detail_distance / 16.0) as i32;
+            let light = ShadowCull {
+                light: shadow_box(v),
+                casters: v.view_casters.then(|| shadow_casters(cull_proj, v.light)),
+                reach: v.distance,
+            };
+            let mut boxed = std::mem::take(&mut self.shadow_boxed_scratch);
+            let mut seen = std::mem::take(&mut self.shadow_seen_scratch);
+            crate::spans::time("shadow visibility", || {
+                // Within the unculled distance every section, then those in the light's box.
+                if let Some(d) = v.unculled {
+                    let all = ShadowCull {
+                        light: Frustum {
+                            planes: [glam::Vec4::W; 6],
+                        },
+                        casters: None,
+                        reach: v.distance,
+                    };
+                    let near = radius.min((d / 16.0).ceil() as i32);
+                    self.sections.visible(
+                        camera,
+                        near,
+                        &all,
+                        |_| true,
+                        |_, _| false,
+                        &mut shadow_visible,
+                    );
+                }
+                boxed.clear();
+                self.sections
+                    .visible(camera, radius, &light, |_| true, |_, _| false, &mut boxed);
+                seen.clear();
+                seen.extend(shadow_visible.iter().map(|s| s.key));
+                shadow_visible.extend(boxed.drain(..).filter(|s| !seen.contains(&s.key)));
+            });
+            self.shadow_boxed_scratch = boxed;
+            self.shadow_seen_scratch = seen;
+            // Nearest the light first, so the depth test rejects what lies under it.
+            let light = v.light;
+            shadow_visible.sort_unstable_by(|a, b| {
+                let height = |s: &resident::Visible| glam::Vec3::from(s.origin).dot(light);
+                height(b).total_cmp(&height(a))
+            });
+        }
+        // A `shaders/` pack that draws the terrain, or its shadow, sees it as Iris does.
+        let shaders_pack = !frame.title
+            && self
+                .pack_post
+                .as_ref()
+                .and_then(|p| p.1.as_ref())
+                .is_some_and(|p| p.has_terrain() || p.has_shadow());
+        if shaders_pack {
+            let from = pack_terrain_camera(camera);
+            for v in visible.iter_mut().chain(shadow_visible.iter_mut()) {
+                v.origin = resident::origin(v.key, self.sections.min_y(), from)
+                    .as_vec3()
+                    .to_array();
+            }
+        }
+        if self.animated_textures {
+            self.active_animated_layers.fill(0);
+            for v in &visible {
+                let s = self.sections.get(v.slot);
+                for &layer in &*s.animated_layers {
+                    let layer = layer as usize;
+                    self.active_animated_layers[layer / u64::BITS as usize] |=
+                        1_u64 << (layer % u64::BITS as usize);
+                }
+            }
+            for v in &visible_lods {
+                if let Some(tile) = self.lods.get(&v.key) {
+                    for &layer in &*tile.drawn().animated_layers {
+                        let layer = layer as usize;
+                        self.active_animated_layers[layer / u64::BITS as usize] |=
+                            1_u64 << (layer % u64::BITS as usize);
+                    }
+                    for &layer in &*tile.mesh.animated_layers {
+                        let layer = layer as usize;
+                        self.active_animated_layers[layer / u64::BITS as usize] |=
+                            1_u64 << (layer % u64::BITS as usize);
+                    }
+                }
+            }
+            for v in &shadow_visible {
+                let s = self.sections.get(v.slot);
+                for &layer in &*s.animated_layers {
+                    let layer = layer as usize;
+                    self.active_animated_layers[layer / u64::BITS as usize] |=
+                        1_u64 << (layer % u64::BITS as usize);
+                }
+            }
+            // Visibility is collected before terrain draw commands are recorded,
+            // so upload the current mask here and keep animation updates ahead
+            // of every draw in this command buffer. A GPU frame's walk leaves out
+            // the sections GPU culling draws: every layer animates.
+            self.animate(&mut encoder, frame.ticks, !frame.title && !gpu_frame);
+        }
+        let listed = visible.len() + visible_lods.len();
+        let instances = listed + shadow_visible.len();
+        if instances as u64 > self.instance_capacity {
+            self.instance_capacity = (instances as u64).next_power_of_two();
+            self.instances = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Section origins"),
+                size: self.instance_capacity * 16,
+                usage: wgpu::BufferUsages::VERTEX
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            });
+        }
+        self.ray_prepare(&mut encoder, camera, frame.title);
+        self.origins.clear();
+        let (sections, retiring) = (&self.sections, &self.lod_retiring);
+        laps.lap("r_cameras");
+        // `LevelRenderer.extractSectionDrawGroups`: each section's `getVisibility`. Once
+        // nothing is fading (the usual frame), every section is whole without a lookup.
+        let fading_in = self.sections_fading_in(fade_ms, now);
+        let fading_over_lods = self.sections_fading_over_lods(now);
+        let fade_code = move |section: &SectionGpu, key: &SectionKey| {
+            if fading_over_lods {
+                section.fade(retiring.contains(key))
+            } else {
+                0
+            }
+        };
+        let uploaded = &self.section_uploaded;
+        let visibility = move |key: SectionKey| {
+            if !fading_in {
+                return 1.0;
+            }
+            section_visibility(uploaded.get(&key), fade_ms, now)
+        };
+        self.origins.extend(
+            visible
+                .iter()
+                .map(|v| {
+                    let code = fade_code(sections.get(v.slot), &v.key);
+                    section_instance(v.origin, code, visibility(v.key))
+                })
+                .chain(visible_lods.iter().map(|v| lod::instance(v.origin, v.fade)))
+                .chain(
+                    shadow_visible
+                        .iter()
+                        .map(|v| section_instance(v.origin, 0, visibility(v.key))),
+                ),
+        );
+        if !self.origins.is_empty() {
+            self.uploads.buffer(
+                &mut encoder,
+                &self.instances,
+                0,
+                bytemuck::cast_slice(&self.origins),
+            );
+        }
+        // `[displacement]`: the solid quads of the sections it reaches, nearest first.
+        if let Some(d) = self.native.as_mut().and_then(|n| n.displacement.as_mut()) {
+            let near: smallvec::SmallVec<[displace::Near<'_>; displace::MAX_SECTIONS]> =
+                if frame.title {
+                    smallvec::SmallVec::new()
+                } else {
+                    visible
+                        .iter()
+                        .filter(|v| {
+                            let o = glam::Vec3::from(v.origin);
+                            let closest = glam::Vec3::ZERO.clamp(o, o + 16.0);
+                            closest.length() < d.distance
+                        })
+                        .filter_map(|v| {
+                            let s = self.sections.get(v.slot);
+                            (s.solid > 0).then(|| displace::Near {
+                                buffer: self.arena.buffer(s.page),
+                                start: s.start,
+                                quads: s.solid,
+                                origin: v.origin,
+                            })
+                        })
+                        .collect()
+                };
+            d.prepare(&self.queue, &mut encoder, &near, view_proj);
+        }
+        // Solid sections front to back, then translucent ones back to front,
+        // as one list of indirect draws over the section arena.
+        self.draws.clear();
+        self.draw_pages.clear();
+        // Occlusion culling leaves the sections its last result did not see
+        // to phase 2, after the others, with instance counts of 0. Whether
+        // the frame has draws enough goes by the last one's.
+        // A shader pack drawing terrain draws all of it: occlusion culling reads the depth of
+        // Horizon's own terrain draw.
+        let mut cull = self
+            .cull
+            .as_mut()
+            .filter(|c| {
+                self.cull_on
+                    && !frame.title
+                    && !pack_terrain
+                    && self.multi_draw
+                    // Occlusion is found from the camera, not the mirror's eye.
+                    && mirror.is_none()
+                    && !warp_on
+                    // It tests the CPU's lists, which leave out GPU culling's sections.
+                    && !gpu_frame
+                    && visible.len() >= c.min_sections
+            })
+            .and_then(|cull| cull.begin(&self.device).then_some(cull));
+        self.phase2_draws.clear();
+        self.phase2_pages.clear();
+        self.solid_runs.clear();
+        self.phase2_runs.clear();
+        // On Metal, phase 1 goes the opaque quads of every list, then the cutout
+        // ones (`Part`), each solid pass drawing its own: `[..opaque_draws]`,
+        // then the rest; phase 2 likewise. A fading list's quads all draw in the
+        // cutout pass.
+        let split_solid = split_solid_on(self.info.backend, self.gpu_culling.is_none()) && !warp_on;
+        let parts = |fading: bool| -> &'static [(u8, Quads)] {
+            match (split_solid, fading) {
+                (false, _) => &[(0, Quads::All)],
+                (true, false) => &[(0, Quads::Opaque), (1, Quads::Cutout)],
+                (true, true) => &[(1, Quads::All)],
+            }
+        };
+        let (mut opaque_draws, mut phase2_opaque) = (0, 0);
+        debug_assert!(
+            !(split_solid && gpu_frame),
+            "GPU culling is never offered on Metal"
+        );
+        // In a GPU frame the GPU draws the solid quads of the whole sections within the
+        // render distance that have records (`SectionGpu::gpu_draws_solid`), and the walk
+        // listed those among them with translucent quads. Here stay those fading in or out
+        // (`gpu_fading`), those without a record and those past the distance (far terrain's
+        // cutout, and columns leaving).
+        let from = resident::camera_column(camera);
+        // Listed sections whose solid quads the pass draws: it counts them among the
+        // sections it kept.
+        let mut gpu_solid = 0;
+        for (i, v) in visible.iter().enumerate() {
+            let s = self.sections.get(v.slot);
+            if gpu_frame
+                && s.gpu_draws_solid(crate::streaming::in_view_distance(
+                    from, radius, v.key.0, v.key.2,
+                ))
+            {
+                gpu_solid += 1;
+                continue;
+            }
+            let first_phase = cull.as_ref().is_none_or(|c| c.first(v.slot));
+            let (draws, pages) = if first_phase {
+                (&mut self.draws, &mut self.draw_pages)
+            } else {
+                (&mut self.phase2_draws, &mut self.phase2_pages)
+            };
+            let instances = u32::from(first_phase);
+            let mut indices = 0;
+            let parts = parts(fade_code(s, &v.key) != 0);
+            // Each part's (group, first draw, draws).
+            let mut runs = [(0, 0, 0); 2];
+            for (run, &(group, part)) in runs.iter_mut().zip(parts) {
+                let start = draws.len();
+                facing_runs_from(&s.sides, eye, mirror_low, v.origin, part, |first, quads| {
+                    indices += quads * 6;
+                    let base = s.solid_base() + first * 4;
+                    draws.push([quads * 6, instances, 0, base, i as u32]);
+                    pages.push((s.page, None));
+                });
+                *run = (group, start, draws.len() - start);
+            }
+            let runs = &runs[..parts.len()];
+            if first_phase {
+                for &(group, start, len) in runs {
+                    if group == 0 {
+                        opaque_draws += len;
+                    }
+                    self.solid_runs
+                        .push_in(group, v.distance, s.page, start, len, [0; 3]);
+                }
+                if let Some(c) = &mut cull {
+                    c.drawn(
+                        i,
+                        v.slot,
+                        indices,
+                        cull::section_box(self.sections.bounds(v.slot)),
+                    );
+                }
+            } else if let Some(c) = &mut cull {
+                // One test sees the section's draws in both passes.
+                let total: usize = runs.iter().map(|r| r.2).sum();
+                if let Some(test) = c.deferred(
+                    i,
+                    v.slot,
+                    total,
+                    indices,
+                    cull::section_box(self.sections.bounds(v.slot)),
+                ) {
+                    for &(group, start, len) in runs {
+                        if group == 0 {
+                            phase2_opaque += len;
+                        }
+                        let tag = [test, u32::from(group), 0];
+                        self.phase2_runs
+                            .push_in(group, v.distance, s.page, start, len, tag);
+                    }
+                }
+            }
+        }
+        // Distant terrain tiles are occlusion tested as sections are, with their meshes'
+        // bounds, but for those fading or with a stand-in (`lod::Tile::cull_bounds`).
+        for (i, v) in visible_lods.iter().enumerate() {
+            let tile = &self.lods[&v.key];
+            let s = tile.drawn();
+            let index = visible.len() + i;
+            let tested = cull.as_ref().and(tile.cull_bounds(v.fade));
+            let slot = cull::TILE | tile.cull_slot;
+            let first_phase = tested.is_none() || cull.as_ref().is_some_and(|c| c.first(slot));
+            let (draws, pages) = if first_phase {
+                (&mut self.draws, &mut self.draw_pages)
+            } else {
+                (&mut self.phase2_draws, &mut self.phase2_pages)
+            };
+            let instances = u32::from(first_phase);
+            let mut indices = 0;
+            let parts = parts(v.fade != 0);
+            let mut runs = [(0, 0, 0); 2];
+            for (run, &(group, part)) in runs.iter_mut().zip(parts) {
+                let start = draws.len();
+                facing_runs_from(&s.sides, eye, mirror_low, v.origin, part, |first, quads| {
+                    indices += quads * 6;
+                    let base = s.solid_base() + first * 4;
+                    draws.push([quads * 6, instances, 0, base, index as u32]);
+                    pages.push((s.page, None));
+                });
+                *run = (group, start, draws.len() - start);
+            }
+            let runs = &runs[..parts.len()];
+            let (Some(bounds), Some(c)) = (tested, &mut cull) else {
+                for &(group, start, len) in runs {
+                    if group == 0 {
+                        opaque_draws += len;
+                    }
+                    self.solid_runs
+                        .push_in(group, v.distance, s.page, start, len, [0; 3]);
+                }
+                continue;
+            };
+            if first_phase {
+                for &(group, start, len) in runs {
+                    if group == 0 {
+                        opaque_draws += len;
+                    }
+                    self.solid_runs
+                        .push_in(group, v.distance, s.page, start, len, [0; 3]);
+                }
+                c.drawn(index, slot, indices, bounds);
+            } else {
+                let total: usize = runs.iter().map(|r| r.2).sum();
+                if let Some(test) = c.deferred(index, slot, total, indices, bounds) {
+                    for &(group, start, len) in runs {
+                        if group == 0 {
+                            phase2_opaque += len;
+                        }
+                        let tag = [test, u32::from(group), 0];
+                        self.phase2_runs
+                            .push_in(group, v.distance, s.page, start, len, tag);
+                    }
+                }
+            }
+        }
+        // Phase 2's draws are tested where grouping left them.
+        let runs = self
+            .phase2_runs
+            .regroup(&mut self.phase2_draws, &mut self.phase2_pages, 0);
+        if let Some(c) = &mut cull {
+            for r in runs {
+                c.place(r.tag[0], r.tag[1], r.start, r.len);
+            }
+        }
+        self.solid_runs
+            .regroup(&mut self.draws, &mut self.draw_pages, 0);
+        let phase1_draws = self.draws.len() as u32;
+        // Draws `[..opaque_end]` hold opaque quads, `[cutout_start..phase1_draws]` cutout ones.
+        let (opaque_end, cutout_start) = if split_solid {
+            (opaque_draws, opaque_draws)
+        } else {
+            (phase1_draws as usize, 0)
+        };
+        self.draws.extend_from_slice(&self.phase2_draws);
+        self.draw_pages.extend_from_slice(&self.phase2_pages);
+        let culling = cull.is_some();
+        let solid_draws = self.draws.len() as u32;
+        // Phase 2's draws `[phase1_draws..phase2_cutout]` hold opaque quads, the rest
+        // cutout ones (without the split, all of them go through one pipeline).
+        let phase2_cutout = phase1_draws + phase2_opaque as u32;
+        laps.lap("r_section_groups");
+        // LevelRenderer: nearby sections each frame, plus a rotating eighth
+        // (at least 15) of the visible list. Cached views avoid needless sorts.
+        self.translucent_draws.clear();
+        let count = visible.len() + visible_lods.len();
+        let budget = (count / 8).max(15).min(count);
+        self.translucency_cursor %= count.max(1);
+        for (i, v) in visible.iter().enumerate().rev() {
+            let s = self.sections.get_mut(v.slot);
+            if let Some((index_page, index_start)) = s.sorted_indices {
+                let nearby = (v.key.0 - camera_section.0).abs() <= 2
+                    && (v.key.1 - camera_section.1).abs() <= 2
+                    && (v.key.2 - camera_section.2).abs() <= 2;
+                let scheduled = (i + count - self.translucency_cursor) % count < budget;
+                let origin = [
+                    v.key.0 * 16,
+                    self.layout.min_y() + v.key.1 * 16,
+                    v.key.2 * 16,
+                ];
+                if (!s.sort.is_sorted() || nearby || scheduled)
+                    && let Some(indices) =
+                        s.sort
+                            .update(camera.to_array(), origin, &mut self.translucent_sorter)
+                {
+                    self.uploads.buffer(
+                        &mut encoder,
+                        self.sorted_indices.buffer(index_page),
+                        index_start * 4,
+                        bytemuck::cast_slice(indices),
+                    );
+                }
+                let (page, first) = s.translucent_at;
+                self.translucent_draws.push((
+                    v.distance,
+                    i,
+                    [
+                        s.translucent * 6,
+                        1,
+                        index_start as u32,
+                        first as u32,
+                        i as u32,
+                    ],
+                    (page, Some(index_page)),
+                ));
+            }
+        }
+        // Sections went back to front (`visible` is sorted by distance, then
+        // key): tiles' water only needs sorting in when there is some.
+        let section_translucent = self.translucent_draws.len();
+        for (i, v) in visible_lods.iter().enumerate() {
+            let instance = visible.len() + i;
+            let tile = self.lods.get_mut(&v.key).expect("visible resident tile");
+            let s = tile.drawn_mut();
+            if let Some((index_page, index_start)) = s.sorted_indices {
+                let scheduled = (instance + count - self.translucency_cursor) % count < budget;
+                if (!s.sort.is_sorted() || scheduled)
+                    && let Some(indices) = s.sort.update_lod(
+                        camera.to_array(),
+                        v.key.origin(),
+                        &mut self.translucent_sorter,
+                    )
+                {
+                    self.uploads.buffer(
+                        &mut encoder,
+                        self.sorted_indices.buffer(index_page),
+                        index_start * 4,
+                        bytemuck::cast_slice(indices),
+                    );
+                }
+                let (page, first) = s.translucent_at;
+                self.translucent_draws.push((
+                    v.distance,
+                    instance,
+                    [
+                        s.translucent * 6,
+                        1,
+                        index_start as u32,
+                        first as u32,
+                        instance as u32,
+                    ],
+                    (page, Some(index_page)),
+                ));
+            }
+        }
+        // Near water and distant water share one back-to-front draw order.
+        if self.translucent_draws.len() > section_translucent {
+            // Distant water goes after the near chunks', and replaced tiles' after all: each is a
+            // hair behind the one before, so depth leaves it only where that one has none. Back to
+            // front together, a far tile's water under a near chunk's (one fading in, or brought
+            // into view by a longer render distance) blended twice and looked opaque. The cost: far
+            // water just behind near water shows no surface of its own there.
+            let tier = |instance: usize| match instance.checked_sub(visible.len()) {
+                None => 0,
+                Some(tile) if visible_lods[tile].old => 2,
+                Some(_) => 1,
+            };
+            self.translucent_draws
+                .sort_unstable_by_key(|&(distance, instance, ..)| {
+                    (
+                        tier(instance),
+                        std::cmp::Reverse(distance),
+                        std::cmp::Reverse(instance),
+                    )
+                });
+        }
+        for &(_, _, draw, pages) in &self.translucent_draws {
+            self.draws.push(draw);
+            self.draw_pages.push(pages);
+        }
+        self.translucency_cursor += budget;
+        let translucent_draws = self.draws.len() as u32 - solid_draws;
+        let section_draws = self.draws.len();
+        // The shadow camera's sections after the camera's: quads that can face the light (all of
+        // them for `every_face`), then translucent ones (in their last sorted order; depth
+        // decides there).
+        let shadow_first = self.draws.len() as u32;
+        let mut shadow_translucent = std::mem::take(&mut self.shadow_translucent_scratch);
+        shadow_translucent.clear();
+        self.shadow_runs.clear();
+        if let Some(view) = &shadow_view {
+            let base = listed;
+            // How far below the nearest section to the light (squared, as bits, as `PageRuns`
+            // takes distances): each band's draws go by page, a call per page and band.
+            let height = |v: &resident::Visible| glam::Vec3::from(v.origin).dot(view.light);
+            let top = shadow_visible.first().map_or(0.0, height);
+            for (k, v) in shadow_visible.iter().enumerate() {
+                let s = self.sections.get_mut(v.slot);
+                let instance = (base + k) as u32;
+                let depth = f64::from(top - height(v)).max(0.0);
+                let distance = (depth * depth).to_bits();
+                // A section the camera never saw has no sorted indices yet: sorted once now.
+                if let Some((index_page, index_start)) = s.sorted_indices
+                    && !s.sort.is_sorted()
+                {
+                    let origin = [
+                        v.key.0 * 16,
+                        self.layout.min_y() + v.key.1 * 16,
+                        v.key.2 * 16,
+                    ];
+                    if let Some(indices) =
+                        s.sort
+                            .update(camera.to_array(), origin, &mut self.translucent_sorter)
+                    {
+                        self.uploads.buffer(
+                            &mut encoder,
+                            self.sorted_indices.buffer(index_page),
+                            index_start * 4,
+                            bytemuck::cast_slice(indices),
+                        );
+                    }
+                }
+                let before = self.draws.len();
+                shadow_runs(&s.sides, view, v.origin, |first, quads| {
+                    let start = s.solid_base() + first * 4;
+                    self.draws.push([quads * 6, 1, 0, start, instance]);
+                    self.draw_pages.push((s.page, None));
+                });
+                let len = self.draws.len() - before;
+                self.shadow_runs.push(distance, s.page, before, len, [0; 3]);
+                if let Some((index_page, index_start)) = s.sorted_indices {
+                    let (page, start) = s.translucent_at;
+                    shadow_translucent.push((
+                        distance,
+                        [
+                            s.translucent * 6,
+                            1,
+                            index_start as u32,
+                            start as u32,
+                            instance,
+                        ],
+                        (page, Some(index_page)),
+                    ));
+                }
+            }
+        }
+        let shadow_solid = self.draws.len() as u32 - shadow_first;
+        self.shadow_runs
+            .regroup(&mut self.draws, &mut self.draw_pages, shadow_first as usize);
+        self.shadow_runs.clear();
+        for (distance, draw, pages) in shadow_translucent.drain(..) {
+            self.shadow_runs
+                .push(distance, pages.0, self.draws.len(), 1, [0; 3]);
+            self.draws.push(draw);
+            self.draw_pages.push(pages);
+        }
+        self.shadow_translucent_scratch = shadow_translucent;
+        self.shadow_runs.regroup(
+            &mut self.draws,
+            &mut self.draw_pages,
+            (shadow_first + shadow_solid) as usize,
+        );
+        let shadow_translucent = self.draws.len() as u32 - shadow_first - shadow_solid;
+        laps.lap("r_nearby");
+        // Metal replays a multi-draw as one draw call per entry.
+        let mut section_draw_calls = if self.multi_draw && self.info.backend != wgpu::Backend::Metal
+        {
+            (0..section_draws)
+                .filter(|&i| {
+                    i == 0
+                        || i == phase1_draws as usize
+                        || i == solid_draws as usize
+                        || self.draw_pages[i] != self.draw_pages[i - 1]
+                })
+                .count()
+        } else {
+            section_draws
+        };
+        // GPU culling's draw calls, one per page; its draws come back with its statistics
+        // (`GpuCulling::copy_stats`).
+        if gpu_frame && let Some(gpu) = &self.gpu_culling {
+            section_draw_calls += gpu.draw_calls();
+        }
+        let debug_depth = frame.debug_lines.len() as u32;
+        let debug_opaque = frame
+            .debug_lines
+            .iter()
+            .filter(|l| debug_line_opaque(l))
+            .count() as u32;
+        let debug_top = frame.debug_lines_on_top.len() as u32;
+        let crosshair = frame.debug_crosshair.len() as u32;
+        if debug_depth + debug_top + crosshair > 0 {
+            let needed = u64::from(debug_depth + debug_top + crosshair);
+            if needed > self.debug_line_capacity {
+                self.debug_line_capacity = needed.next_power_of_two();
+                self.debug_line_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Debug lines"),
+                    size: 32 * self.debug_line_capacity,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+            }
+            let lines = &mut self.debug_lines_scratch;
+            lines.clear();
+            lines.extend(
+                debug_lines_opaque_first(frame.debug_lines)
+                    .chain(frame.debug_lines_on_top)
+                    .chain(frame.debug_crosshair)
+                    .copied(),
+            );
+            self.uploads.buffer(
+                &mut encoder,
+                &self.debug_line_buffer,
+                0,
+                bytemuck::cast_slice(lines),
+            );
+        }
+        self.weather.prepare(
+            &self.device,
+            &mut encoder,
+            &mut self.uploads,
+            frame.weather,
+            frame.weather_time,
+        );
+        // Native mods' world primitives, drawn as the world is: its jittered projection, the
+        // line widths in the frame's pixels as the gizmo lines'.
+        let world_primitives = !frame.title && {
+            let (uploads, encoder) = (&mut self.uploads, &mut encoder);
+            self.world_primitives.prepare(
+                &self.device,
+                &mut |buffer, bytes| uploads.buffer(encoder, buffer, 0, bytes),
+                &frame.world_primitives,
+                jittered,
+                [self.config.width, self.config.height],
+                &self.entity_atlas,
+            )
+        };
+        let pack = self.pack_blocks(frame, fog, globals.fog_ends);
+        self.write_core_text(&pack, views.primary(), pose, jitter, fog_color);
+        let outline_edges = frame.outline.len().min(MAX_OUTLINE_EDGES as usize);
+        if outline_edges > 0 {
+            // The same per-line colour and pixel width layout as the gizmo lines. A high
+            // contrast outline is two strokes: the black one first, the bright one after it.
+            outline_vertices_into(
+                &frame.outline[..outline_edges],
+                camera,
+                &mut self.outline_edges_scratch,
+            );
+            let width = outline_width(self.config.width);
+            let edges = &self.outline_edges_scratch;
+            let lines = &mut self.outline_lines_scratch;
+            lines.clear();
+            let stroke = |color: u32, width: f32, lines: &mut Vec<[f32; 8]>| {
+                for e in edges {
+                    let mut line = [0.0; 8];
+                    line[..6].copy_from_slice(e);
+                    line[6] = f32::from_bits(color);
+                    line[7] = width;
+                    lines.push(line);
+                }
+            };
+            // A custom outline (PvP & HUD) takes the bright stroke's colour, scales both widths.
+            let (custom, scale) = frame.pvp.outline.map_or((None, 1.0), |(c, s)| (Some(c), s));
+            if frame.outline_high_contrast {
+                stroke(0xff00_0000, 7.0 * scale, lines);
+                stroke(custom.unwrap_or(0xff57_ffe1), width * scale, lines);
+            } else {
+                stroke(custom.unwrap_or(0x6600_0000), width * scale, lines);
+            }
+            self.uploads
+                .buffer(&mut encoder, &self.outline, 0, bytemuck::cast_slice(lines));
+            if let Some(core) = &self.core_lines {
+                let data = core_lines::uniforms(
+                    pack.globals,
+                    views.primary(),
+                    pose,
+                    jitter,
+                    globals.outline_params[3],
+                    fog_color,
+                    pack.fog,
+                );
+                self.uploads.buffer(&mut encoder, core.uniform(), 0, &data);
+            }
+        }
+        // A pack's core/sky and core/stars: the disc with the sky colour, the stars with their
+        // brightness, both turned with the camera only (SkyRenderer's model view).
+        if let Some(core) = &self.core_sky
+            && !frame.title
+        {
+            let (block, fog) = (pack.globals, pack.fog);
+            let view = views.primary();
+            // Far enough for the disc's rim, 512 out: the sky draws without a depth test.
+            let fov = (2.0 * view.tan_half_fov.atan()).to_degrees();
+            let lens = if xr_eye {
+                view.projection
+            } else {
+                world_projection(fov, view.aspect, 2048.0)
+            };
+            let projection = jitter * lens * pose;
+            let [r, g, b, ..] = frame.sky.sky_color;
+            let sky =
+                core_sky::uniforms(block, projection, view.view, [r, g, b, 1.0], fog_color, fog);
+            let stars = frame.stars.map(|(rotation, brightness)| {
+                let b = brightness.clamp(0.0, 1.0);
+                core_sky::uniforms(
+                    block,
+                    projection,
+                    view.view * rotation,
+                    [b; 4],
+                    fog_color,
+                    fog,
+                )
+            });
+            core.prepare(&mut self.uploads, &mut encoder, &sky, stars.as_deref());
+        }
+        let skin = frame.skin.filter(|skin| match &mut self.entity_skin {
+            Some(skinner) => skinner.register(&self.device, &mut self.uploads, &mut encoder, skin),
+            None => false,
+        });
+        let pack_skin = !frame.title
+            && skin.is_some()
+            && self
+                .pack_post
+                .as_ref()
+                .and_then(|(_, post)| post.as_ref())
+                .is_some_and(|post| post.skins_entities());
+        // While a shader pack draws entities, the runs of `entity_spans` its programs draw are
+        // left out of Horizon's own entity draw.
+        let mut entities = frame.entities;
+        if !frame.title
+            && let Some((_, Some(post))) = &mut self.pack_post
+            && post.has_entities()
+        {
+            post.prepare_entities(
+                &self.device,
+                &self.queue,
+                frame.entities,
+                frame.entity_spans,
+                frame.crumbling_sprite,
+                frame.end_portal_sprites[1],
+                &mut self.pack_entity_rest,
+                skin.filter(|_| pack_skin),
+                (frame.entity_motion, frame.entity_motion_posed),
+            );
+            entities = &self.pack_entity_rest;
+        }
+        // GameRenderer.useImprovedTransparency. A shader pack keeps its own
+        // path.
+        let oit_on = self.improved_transparency
+            && !frame.title
+            && !warp_on
+            && self.pack_post.as_ref().is_none_or(|p| p.1.is_none())
+            && self.native.is_none()
+            && oit::supported(&self.device);
+        let [
+            entity_quads,
+            text_quads,
+            crumbling_quads,
+            translucent_crumbling_quads,
+            water_mask_quads,
+            swirl_quads,
+            shadow_quads,
+            translucent_particle_quads,
+            translucent_item_quads,
+            oit_entity_quads,
+            fluid_quads,
+            world_text_quads,
+            world_text_offset_quads,
+            native_solid_quads,
+            native_cutout_quads,
+            native_cutout_mipped_quads,
+        ] = self.entity_batch.update(
+            entities,
+            frame.additive,
+            frame.hand,
+            frame.see_through,
+            oit_on,
+        );
+        self.entity_batch.append_shadow_only(frame.shadow_only);
+        // The posed models' vertices come first: the ordinary entities' draw takes them in.
+        let posed = if pack_skin {
+            0
+        } else {
+            skin.map_or(0, |s| s.vertices)
+        };
+        let entity_quads = entity_quads + posed / 4;
+        let weather_quads = frame.weather.len() as u32 / 4;
+        let world_quads = entity_quads
+            + text_quads
+            + crumbling_quads
+            + translucent_crumbling_quads
+            + water_mask_quads
+            + swirl_quads
+            + shadow_quads
+            + translucent_particle_quads
+            + translucent_item_quads
+            + oit_entity_quads
+            + fluid_quads
+            + world_text_quads
+            + world_text_offset_quads
+            + native_solid_quads
+            + native_cutout_quads
+            + native_cutout_mipped_quads;
+        laps.lap("r_draw_lists");
+        // Where the tail of materials the classic and the improved passes
+        // both draw ends: the shadows, particles and items count back from it.
+        let base_quads = world_quads
+            - oit_entity_quads
+            - fluid_quads
+            - world_text_quads
+            - world_text_offset_quads
+            - native_solid_quads
+            - native_cutout_quads
+            - native_cutout_mipped_quads;
+        let native_clouds = self.native.as_ref().is_none_or(|n| n.vanilla_clouds);
+        let cloud_quads = if let Some(input) = frame.clouds.as_ref().filter(|_| native_clouds) {
+            let (rebuilt, uniform) =
+                crate::spans::time("clouds", || self.cloud_mesh.prepare(input));
+            let vertices = self.cloud_mesh.vertices.len() as u64;
+            if rebuilt && vertices > 0 {
+                if vertices > self.cloud_capacity {
+                    self.cloud_capacity = vertices.next_power_of_two();
+                    self.cloud_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("Cloud vertices"),
+                        size: self.cloud_capacity * std::mem::size_of::<Vertex>() as u64,
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                }
+                self.uploads.buffer(
+                    &mut encoder,
+                    &self.cloud_buffer,
+                    0,
+                    bytemuck::cast_slice(&self.cloud_mesh.vertices),
+                );
+            }
+            self.uploads.buffer(
+                &mut encoder,
+                &self.cloud_uniform,
+                0,
+                bytemuck::bytes_of(&uniform),
+            );
+            (vertices / 4) as u32
+        } else {
+            0
+        };
+        self.lightning.prepare(
+            &self.device,
+            &mut self.uploads,
+            &mut encoder,
+            &frame.lightning,
+            camera,
+        );
+        // Frame generation's made frame draws its own hand, halfway, after the others.
+        let made_hand_vertex = (posed as usize + self.entity_batch.combined.len()) as i32;
+        if fg {
+            self.frame_gen
+                .halfway_hand(frame.hand, hand_view, &mut self.entity_batch.combined);
+            self.frame_gen.track_entities(
+                &self.device,
+                &self.entity_atlas,
+                frame.entities,
+                frame.entity_motion,
+                frame.camera,
+            );
+        }
+        let all_entities = &self.entity_batch.combined;
+        let hand_quads = (frame.hand.len() / 4) as u32;
+        let additive_quads = (frame.additive.len() / 4) as u32 - self.entity_batch.moved_additive;
+        let see_through_quads = (frame.see_through.len() / 4) as u32;
+        let shadow_only_quads = (frame.shadow_only.len() / 4) as u32;
+        // Glowing entities' silhouettes posed on the GPU go last, past every
+        // material (the outline pass draws them from there).
+        let outline_base = posed + all_entities.len() as u32;
+        let outlined = skin.map_or(0, |s| s.outline_vertices);
+        let entity_vertices = u64::from(outline_base) + u64::from(outlined);
+        if entity_vertices > self.entity_capacity {
+            self.entity_capacity = entity_vertices.next_power_of_two();
+            self.entity_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Entity vertices"),
+                size: self.entity_capacity * std::mem::size_of::<Vertex>() as u64,
+                usage: entity_skin::EntitySkin::usage(self.entity_skin.is_some()),
+                mapped_at_creation: false,
+            });
+        }
+        if !all_entities.is_empty() {
+            self.uploads.buffer(
+                &mut encoder,
+                &self.entity_buffer,
+                u64::from(posed) * std::mem::size_of::<Vertex>() as u64,
+                bytemuck::cast_slice(all_entities),
+            );
+        }
+        if let (Some(skinner), Some(skin)) = (&mut self.entity_skin, skin) {
+            if pack_skin {
+                let target = self
+                    .pack_post
+                    .as_ref()
+                    .and_then(|(_, post)| post.as_ref())
+                    .and_then(|post| post.skin_target())
+                    .expect("GPU pack entity target");
+                skinner.dispatch_pack(
+                    &self.device,
+                    &mut self.uploads,
+                    &mut encoder,
+                    skin,
+                    target,
+                    &self.entity_buffer,
+                    outline_base,
+                );
+            } else {
+                skinner.dispatch(
+                    &self.device,
+                    &mut self.uploads,
+                    &mut encoder,
+                    skin,
+                    &self.entity_buffer,
+                    0,
+                    outline_base,
+                );
+            }
+        }
+        let static_sections = frame.static_block_entities;
+        let mut static_bytes_uploaded = 0;
+        let catalog_revision = frame.static_block_entity_stats.snapshot_revision;
+        if catalog_revision != self.static_entity_catalog_revision {
+            self.static_entity_sections.retain(|section, _| {
+                static_sections
+                    .binary_search_by_key(section, |snapshot| snapshot.section)
+                    .is_ok()
+            });
+            for snapshot in static_sections {
+                let vertices = snapshot.vertices.len() as u64;
+                let gpu = self
+                    .static_entity_sections
+                    .entry(snapshot.section)
+                    .or_insert_with(|| {
+                        let capacity = vertices.next_power_of_two().max(4);
+                        let origin_buffer =
+                            self.device
+                                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                    label: Some("Static block-entity section origin"),
+                                    contents: bytemuck::bytes_of(&snapshot.origin),
+                                    usage: wgpu::BufferUsages::VERTEX,
+                                });
+                        static_bytes_uploaded += std::mem::size_of_val(&snapshot.origin) as u64;
+                        GpuStaticEntitySection {
+                            buffer: self.device.create_buffer(&wgpu::BufferDescriptor {
+                                label: Some("Static block-entity section vertices"),
+                                size: capacity * std::mem::size_of::<Vertex>() as u64,
+                                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                                mapped_at_creation: false,
+                            }),
+                            origin_buffer,
+                            origin: snapshot.origin,
+                            capacity,
+                            revision: 0,
+                            vertices: 0,
+                        }
+                    });
+                if gpu.origin != snapshot.origin {
+                    gpu.origin_buffer =
+                        self.device
+                            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                label: Some("Static block-entity section origin"),
+                                contents: bytemuck::bytes_of(&snapshot.origin),
+                                usage: wgpu::BufferUsages::VERTEX,
+                            });
+                    gpu.origin = snapshot.origin;
+                    static_bytes_uploaded += std::mem::size_of_val(&snapshot.origin) as u64;
+                }
+                if gpu.revision == snapshot.revision {
+                    continue;
+                }
+                if vertices > gpu.capacity {
+                    gpu.capacity = vertices.next_power_of_two();
+                    gpu.buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("Static block-entity section vertices"),
+                        size: gpu.capacity * std::mem::size_of::<Vertex>() as u64,
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                }
+                self.uploads.buffer(
+                    &mut encoder,
+                    &gpu.buffer,
+                    0,
+                    bytemuck::cast_slice(&snapshot.vertices),
+                );
+                static_bytes_uploaded += vertices * std::mem::size_of::<Vertex>() as u64;
+                gpu.revision = snapshot.revision;
+                gpu.vertices = vertices as u32;
+            }
+            self.static_entity_catalog_revision = catalog_revision;
+        }
+        let static_entity_quads = frame
+            .visible_static_block_entity_sections
+            .iter()
+            .filter_map(|section| self.static_entity_sections.get(section))
+            .map(|section| section.vertices / 4)
+            .sum::<u32>();
+        let max_static_section_quads = frame
+            .visible_static_block_entity_sections
+            .iter()
+            .filter_map(|section| self.static_entity_sections.get(section))
+            .map(|section| section.vertices / 4)
+            .max()
+            .unwrap_or(0);
+        if max_static_section_quads > self.static_entity_index_quads {
+            self.static_entity_index_quads = max_static_section_quads.next_power_of_two();
+            self.static_entity_indices =
+                Self::quad_indices(&self.device, self.static_entity_index_quads);
+        }
+        if !frame.visible_static_block_entity_sections.is_empty()
+            && self.static_entity_camera != Some(frame.camera)
+        {
+            let camera_floor = [
+                frame.camera.x.floor() as i32,
+                frame.camera.y.floor() as i32,
+                frame.camera.z.floor() as i32,
+            ];
+            let transform = StaticEntityUniform {
+                camera_block: [camera_floor[0], camera_floor[1], camera_floor[2], 0],
+                camera_fraction: [
+                    (frame.camera.x - f64::from(camera_floor[0])) as f32,
+                    (frame.camera.y - f64::from(camera_floor[1])) as f32,
+                    (frame.camera.z - f64::from(camera_floor[2])) as f32,
+                    0.0,
+                ],
+            };
+            self.uploads.buffer(
+                &mut encoder,
+                &self.static_entity_transform,
+                0,
+                bytemuck::bytes_of(&transform),
+            );
+            static_bytes_uploaded += std::mem::size_of::<StaticEntityUniform>() as u64;
+            self.static_entity_camera = Some(frame.camera);
+        }
+        self.static_entity_frame_stats = frame.static_block_entity_stats;
+        self.static_entity_frame_stats.static_bytes_uploaded = static_bytes_uploaded;
+        self.entity_outline.prepare(
+            &self.device,
+            &mut self.uploads,
+            &mut encoder,
+            frame.glowing,
+            (outline_base, outlined / 4),
+            [self.config.width, self.config.height],
+        );
+        if let Some((rotation, brightness)) = frame.stars {
+            self.stars.prepare(
+                &mut self.uploads,
+                &mut encoder,
+                jittered * rotation,
+                brightness,
+                &globals,
+            );
+        }
+        self.custom_sky.prepare(
+            &mut self.uploads,
+            &mut encoder,
+            jittered,
+            &self.custom_sky_draws,
+            &globals,
+        );
+        let celestial_vertices = frame.celestial.len().min(2048 * 4);
+        if frame.end_sky && !frame.title {
+            self.end_sky.prepare(&self.device, frame.end_sky_sprite);
+        }
+        if celestial_vertices > 0 {
+            self.uploads.buffer(
+                &mut encoder,
+                &self.celestial_buffer,
+                0,
+                bytemuck::cast_slice(&frame.celestial[..celestial_vertices]),
+            );
+        }
+        let max_quads =
+            (world_quads + additive_quads + hand_quads + see_through_quads + shadow_only_quads)
+                .max(cloud_quads)
+                .max(if frame.lightning.bolts.is_empty() {
+                    0
+                } else {
+                    lightning::QUADS
+                })
+                .max(weather_quads)
+                .max(frame.glowing.len() as u32 / 4)
+                .max(outlined / 4);
+        if max_quads > self.index_quads {
+            self.index_quads = max_quads.next_power_of_two();
+            self.indices = Self::quad_indices(&self.device, self.index_quads);
+        }
+        if let Some(b) = &frame.border {
+            if b.rebuilt {
+                self.uploads.buffer(
+                    &mut encoder,
+                    &self.border_vertices,
+                    0,
+                    bytemuck::cast_slice(&b.vertices),
+                );
+            }
+            let t = &b.transforms;
+            let uniform = BorderUniform {
+                color: t.color,
+                offset: [
+                    t.model_offset[0],
+                    t.model_offset[1],
+                    t.model_offset[2],
+                    t.texture_offset,
+                ],
+            };
+            self.uploads.buffer(
+                &mut encoder,
+                &self.border_uniform,
+                0,
+                bytemuck::bytes_of(&uniform),
+            );
+        }
+        laps.lap("r_materials");
+        // Every upload before the frame's first pass: a pass ends wgpu-core's
+        // command buffer, so copies between passes would need one more.
+        if !frame.screen.is_empty() {
+            let vertices = &mut self.screen_vertices_scratch;
+            vertices.clear();
+            vertices.extend(frame.screen.iter().flat_map(|q| q.vertices));
+            if vertices.len() as u64 > self.screen_capacity {
+                self.screen_capacity = (vertices.len() as u64).next_power_of_two();
+                self.screen_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Screen effect vertices"),
+                    size: self.screen_capacity
+                        * std::mem::size_of::<crate::screen_effects::ScreenVertex>() as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+            }
+            self.uploads.buffer(
+                &mut encoder,
+                &self.screen_buffer,
+                0,
+                bytemuck::cast_slice(vertices),
+            );
+        }
+        self.hud.prepare(
+            &self.device,
+            &mut self.uploads,
+            &mut encoder,
+            frame.hud,
+            [self.config.width, self.config.height],
+        );
+        if culling && let Some(cull) = &mut self.cull {
+            cull.upload(
+                &self.device,
+                &mut self.uploads,
+                &mut encoder,
+                &self.draws[phase1_draws as usize..solid_draws as usize],
+                &self.instances,
+                &self.globals,
+            );
+        }
+        let flat_frame = match &mut self.flat {
+            Some(flat)
+                if self.flat_on
+                    // They copy the CPU's lists alone (GPU culling is never offered
+                    // where vanilla frames draw flat).
+                    && !gpu_frame
+                    && !warp_on
+                    && !self.draws.is_empty()
+                    && (listed >= flat.min_sections
+                        || pack_terrain
+                        || shadow_view.is_some()) =>
+            {
+                // The visibility buffer's phase 2 IDs need each call's page (`visbuffer`).
+                flat.page_instances = self.visbuf.is_some()
+                    && !pack_terrain
+                    && shadow_view.is_none()
+                    && self.native.as_ref().is_none_or(|n| n.material.is_none());
+                let sections = &self.sections;
+                let lods = &self.lods;
+                let sorted = &self.sorted_indices;
+                let phase2 = self.cull.as_ref().filter(|_| culling).map(|c| &c.phase2);
+                crate::spans::time("flatten", || {
+                    flat.prepare(
+                        &self.device,
+                        &mut encoder,
+                        &mut self.uploads,
+                        &self.draws,
+                        &self.draw_pages,
+                        phase1_draws as usize,
+                        solid_draws as usize,
+                        [shadow_first, shadow_first + shadow_solid].map(|d| d as usize),
+                        [opaque_end, cutout_start, phase2_cutout as usize],
+                        phase2,
+                        self.translucent_arena.is_some(),
+                        visible
+                            .iter()
+                            .chain(&shadow_visible)
+                            .filter_map(|v| {
+                                let section = sections.get(v.slot);
+                                let code = fade_code(section, &v.key);
+                                Some((
+                                    section.flat_id?,
+                                    section_instance(v.origin, code, visibility(v.key)),
+                                ))
+                            })
+                            .chain(visible_lods.iter().filter_map(|v| {
+                                let id = lods[&v.key].drawn().flat_id?;
+                                Some((id, lod::instance(v.origin, v.fade)))
+                            })),
+                        |page| sorted.buffer(page).clone(),
+                        self.own_timing.as_mut(),
+                    )
+                })
+            }
+            _ => false,
+        };
+        // Each page's group binds the page for the solid draws, flat or not.
+        if let Some(flat) = &mut self.flat {
+            let arena = &self.arena;
+            flat.bind_pages(&self.device, |page| {
+                arena.has_page(page).then(|| arena.buffer(page))
+            });
+        }
+        if flat_frame {
+            section_draw_calls = self.flat.as_ref().map_or(0, |f| f.shadow_calls[0]);
+        } else if self.multi_draw && !self.draws.is_empty() {
+            if self.draws.len() as u64 > self.indirect_capacity {
+                self.indirect_capacity = (self.draws.len() as u64).next_power_of_two();
+                self.indirect = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Section draws"),
+                    size: self.indirect_capacity * 20,
+                    usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+            }
+            self.uploads.buffer(
+                &mut encoder,
+                &self.indirect,
+                0,
+                bytemuck::cast_slice(&self.draws),
+            );
+        }
+        let view_target = target_texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(self.output.frame.format),
+            ..Default::default()
+        });
+        if let Some(timer) = &mut self.gpu_timer {
+            timer.begin(&mut encoder);
+        }
+        // The frame's statistics (`show_stats`): a CPU frame's at once; a GPU frame's when the
+        // pass's counts come back, with the CPU's part of it: the sections the walk listed but
+        // those whose solid quads the pass drew (it counts them), its draws and every call.
+        let cpu = [listed - gpu_solid, section_draws, section_draw_calls];
         if gpu_frame && let Some(gpu) = &mut self.gpu_culling {
             let input = gpu_culling::FrameInputs {
                 camera,
@@ -10670,7 +11995,7 @@ impl Renderer {
         // Solid terrain through the visibility buffer (`visbuffer`): flat frames without a
         // pack drawing terrain, a material stage, a surface target or a shadow pass.
         let vis_frame = flat_frame
-            && (!self.xr_eye() || XR_GPU_CULLING.load(std::sync::atomic::Ordering::Relaxed))
+            && !self.xr_eye()
             && !frame.title
             && !pack_terrain
             && !pack_draws_terrain
@@ -12878,10 +14203,6 @@ struct Overlay {
 
 /// The device came from OpenXR (`openxr::open`).
 pub(crate) static XR_DEVICE: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-/// Diagnostics: VR eyes may use GPU culling and the visibility buffer.
-pub(crate) static XR_GPU_CULLING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 /// What turns the sky's view ray, which shaders rebuild for a centred lens

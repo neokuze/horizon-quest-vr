@@ -1014,6 +1014,9 @@ fn vanilla_setup(
             if player {
                 player_model_visibility(p, m.extra.hidden_model_parts, m.extra.spectator);
                 vr_body_visibility(p, m.extra.vr_hidden);
+                if let Some(hands) = m.extra.vr_hands {
+                    vr_arms_toward(p, hands, m.body_yaw, m.extra.crouching);
+                }
             }
             if m.ai.aggressive && !bow {
                 // SkeletonModel melee pose.
@@ -1125,6 +1128,33 @@ fn vanilla_setup(
 /// `PlayerModel.setupAnim`'s visibility: a spectator shows only its head (`showBody`), and the
 /// skin layers the player hid (`PlayerModelPart`, bit set = hidden) are off.
 /// VR's own body: the head (the eyes are in it) and the arms (the first-person hand's) hidden.
+/// A VR player's arms (Vivecraft's network) pointing from the shoulders toward their hands:
+/// `hands` from the feet in world axes (right arm's first), turned into the model's space (its
+/// y down, -z ahead, the body's yaw undone). A part's rotation turns its hanging (0, 1, 0) by
+/// x, then y: x = acos(d.y), y = atan2(d.x, d.z).
+fn vr_arms_toward(p: &mut Poses, hands: [[f32; 3]; 2], body_yaw: f32, crouching: bool) {
+    // `LivingEntityRenderer`: the model is turned by 180 - yaw and flipped in x and y.
+    let turn = glam::Quat::from_rotation_y((180.0 - body_yaw).to_radians());
+    let shoulder_y = if crouching { 1.1 } else { 1.375 };
+    for (i, (part, side)) in [("right_arm", -1.0f32), ("left_arm", 1.0)]
+        .into_iter()
+        .enumerate()
+    {
+        // The shoulder in the world, 5 pixels aside of the body's centre (the model's x).
+        let shoulder = turn * glam::Vec3::new(-side * 5.0 / 16.0, 0.0, 0.0);
+        let shoulder = glam::Vec3::new(shoulder.x, shoulder_y, shoulder.z);
+        let to_hand = glam::Vec3::from(hands[i]) - shoulder;
+        let local = turn.inverse() * to_hand;
+        let d = glam::Vec3::new(-local.x, -local.y, local.z).normalize_or_zero();
+        if d == glam::Vec3::ZERO {
+            continue;
+        }
+        p.zrot(part, 0.0);
+        p.xrot(part, d.y.clamp(-1.0, 1.0).acos());
+        p.yrot(part, d.x.atan2(d.z));
+    }
+}
+
 fn vr_body_visibility(p: &mut Poses, vr_hidden: u8) {
     if vr_hidden & 1 != 0 {
         p.visible("head", false);

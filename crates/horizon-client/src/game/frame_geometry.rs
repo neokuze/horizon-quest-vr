@@ -300,13 +300,17 @@ impl Game<'_> {
             // (vanilla holds it about 0.56 aside, 0.52 down and 0.72 ahead; the arm reaches
             // another 0.3 or so past where it starts).
             let vr_controller = vr_hands[usize::from(!left)];
-            // The held item at the controller, at 0.6 of its size (Vivecraft holds tools at
-            // 0.7 and items at 0.4).
+            // The held item at the controller, smaller than in the flat view and by its kind
+            // (as Vivecraft does): weapons and tools at full hand size, blocks and other items
+            // smaller, scaled about the hand.
             let to_world = match vr_controller {
                 Some(controller) => {
                     let side = if left { 0.56 } else { -0.56 };
+                    let scale = item
+                        .as_ref()
+                        .map_or(0.6, |stack| self.vr_item_scale(&stack.item));
                     controller
-                        * glam::Mat4::from_scale(glam::Vec3::splat(0.6))
+                        * glam::Mat4::from_scale(glam::Vec3::splat(scale))
                         * glam::Mat4::from_translation(glam::Vec3::new(side, 0.52, 0.72))
                 }
                 None => to_world,
@@ -686,5 +690,34 @@ mod crumbling_sprite_tests {
             crumbling_sprite(&sprites, true),
             [0.5, 0.0, 16.0 / 1024.0, 16.0 / 1024.0]
         );
+    }
+}
+
+impl Game<'_> {
+    /// VR: how big a held item draws at the controller (its kind's size, see `vr_hands`).
+    fn vr_item_scale(&self, id: &str) -> f32 {
+        if id.ends_with("_sword")
+            || id.ends_with("_spear")
+            || id == "minecraft:trident"
+            || id == "minecraft:mace"
+        {
+            0.65
+        } else if ["_pickaxe", "_axe", "_shovel", "_hoe"]
+            .iter()
+            .any(|t| id.ends_with(t))
+            || [
+                "minecraft:shears",
+                "minecraft:fishing_rod",
+                "minecraft:bow",
+                "minecraft:crossbow",
+            ]
+            .contains(&id)
+        {
+            0.6
+        } else if self.items().get(id).is_some_and(|i| i.block.is_some()) {
+            0.45
+        } else {
+            0.5
+        }
     }
 }

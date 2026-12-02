@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 pub mod android_gamepad;
 pub mod android_runtime;
+pub mod xr_settings;
 pub mod assets;
 pub mod atlas_sources;
 pub mod audio;

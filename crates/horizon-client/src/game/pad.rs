@@ -381,6 +381,32 @@ impl Game<'_> {
             self.yaw = yaw;
             self.pitch = pitch;
         }
+        // VR: the main hand follows the game's (the VR page flips it), the mode's switch shows on
+        // the action bar, and the controllers buzz with mining and damage.
+        #[cfg(target_os = "android")]
+        {
+            use horizon_client_render::{android_runtime as xr, xr_settings};
+            if xr_settings::take_main_hand_flip() {
+                self.settings.main_hand_left = !self.settings.main_hand_left;
+                self.settings.save(&Self::options_path());
+                self.apply_settings();
+            }
+            xr_settings::set_main_hand_left(self.settings.main_hand_left);
+            if xr::take_xr_mode_notice() {
+                let key = if xr_settings::get().questcraft {
+                    "horizon.vr.mode.questcraft.now"
+                } else {
+                    "horizon.vr.mode.precision.now"
+                };
+                self.titles
+                    .set_overlay(horizon_client::text::Text::translate(key, &[]), false);
+            }
+            xr::xr_feel(
+                self.mining.as_ref().map(|m| m.ticks),
+                self.player.as_ref().map(|p| p.health.health()),
+            );
+            self.xr_gestures();
+        }
         // VR: Y held opens the chat; its keyboard opens with it (`pad_open_keyboard`).
         #[cfg(target_os = "android")]
         if horizon_client_render::android_runtime::take_xr_chat() && !self.pad_in_menu() {
@@ -404,7 +430,9 @@ impl Game<'_> {
                     (0.6, 2.5)
                 }
                 Some(id)
-                    if ["_pickaxe", "_axe", "_shovel", "_hoe"].iter().any(|t| id.ends_with(t))
+                    if ["_pickaxe", "_axe", "_shovel", "_hoe"]
+                        .iter()
+                        .any(|t| id.ends_with(t))
                         || id == "minecraft:shears" =>
                 {
                     (0.35, 1.55)
@@ -424,6 +452,19 @@ impl Game<'_> {
                 .pick_entity_hit_at()
                 .is_some_and(|(distance, id)| id.is_some() && distance <= creature);
             let reached = block || creature;
+            if creature {
+                horizon_client_render::android_runtime::xr_vibrate(
+                    horizon_client_render::android_runtime::XrHand::Main,
+                    0.9,
+                    0.08,
+                );
+            } else if block {
+                horizon_client_render::android_runtime::xr_vibrate(
+                    horizon_client_render::android_runtime::XrHand::Main,
+                    0.45,
+                    0.04,
+                );
+            }
             if reached {
                 horizon_client_render::android_runtime::xr_attack_for(
                     std::time::Duration::from_millis(300),
@@ -447,7 +488,11 @@ impl Game<'_> {
         // VR's own body in first person: no head (the eyes are in it), no arms (the hand's).
         #[cfg(target_os = "android")]
         {
-            let hidden = if self.vr_body() && self.camera_type.first_person() { 3 } else { 0 };
+            let hidden = if self.vr_body() && self.camera_type.first_person() {
+                3
+            } else {
+                0
+            };
             if let Some(m) = self.player_model.as_mut() {
                 m.extra.vr_hidden = hidden;
             }
@@ -1100,6 +1145,54 @@ impl Game<'_> {
                     }
                 }
                 Ok(json!({ "ok": true }))
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+impl Game<'_> {
+    /// VR's gestures (Vivecraft's): food or a drink at the mouth is eaten (use held), the main
+    /// hand reaching over the shoulder opens the inventory (the backpack), and a bow being drawn
+    /// shoots from the string hand through the bow hand.
+    fn xr_gestures(&mut self) {
+        use horizon_client_render::{android_runtime as xr, xr_settings};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static IN_BACKPACK: AtomicBool = AtomicBool::new(false);
+        let Some(g) = xr::xr_gestures() else {
+            return;
+        };
+        let main = usize::from(!xr_settings::main_hand_left());
+        // A hand still over the shoulder as a screen closes doesn't open the inventory again.
+        if self.screen != Screen::Playing {
+            IN_BACKPACK.store(g.backpack[main], Ordering::Relaxed);
+            return;
+        }
+        let off = 1 - main;
+        let edible = |stack: Option<&horizon_client::items::ItemStack>| {
+            stack.is_some_and(|s| self.consumable(s).is_some())
+        };
+        let main_food = edible(self.held());
+        let off_food = edible(self.offhand.as_ref());
+        if (g.mouth[main] && main_food) || (g.mouth[off] && off_food && !main_food) {
+            xr::xr_use_for(Duration::from_millis(150));
+        }
+        let backpack = g.backpack[main];
+        if backpack && !IN_BACKPACK.swap(true, Ordering::Relaxed) {
+            xr::xr_vibrate(xr::XrHand::Main, 0.35, 0.05);
+            xr::xr_tap_inventory();
+        } else if !backpack {
+            IN_BACKPACK.store(false, Ordering::Relaxed);
+        }
+        let drawing_bow =
+            self.using.is_some() && self.held().is_some_and(|s| &*s.item == "minecraft:bow");
+        if drawing_bow && let [Some(a), Some(b)] = xr::xr_hand_positions() {
+            let (bow, string) = if main == 1 { (b, a) } else { (a, b) };
+            if bow.distance(string) > 0.1
+                && let Some((yaw, pitch)) = xr::xr_look_along(bow - string)
+            {
+                self.yaw = yaw;
+                self.pitch = pitch;
             }
         }
     }

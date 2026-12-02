@@ -1048,6 +1048,9 @@ pub struct Extra {
     /// VR's own body (`player_model_visibility`): bit 0 hides the head and hat (the eyes
     /// are in it), bit 1 the arms and sleeves (the first-person hand draws them).
     pub vr_hidden: u8,
+    /// Another player in VR (Vivecraft's network): where their hands are from their feet
+    /// (world axes, blocks), the model's right arm's first; the arms reach toward them.
+    pub vr_hands: Option<[[f32; 3]; 2]>,
     /// `AvatarRenderState.isSpectator`: a player in spectator mode shows only its head.
     pub spectator: bool,
     pub elytra: ElytraAnimation,

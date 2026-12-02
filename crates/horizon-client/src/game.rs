@@ -492,6 +492,7 @@ mod using_item;
 mod vault;
 mod vehicle_teleport;
 mod villagers;
+mod vivecraft;
 mod wandering_trader;
 mod weather;
 mod win;
@@ -2255,6 +2256,8 @@ struct Game<'a> {
     potions: potions::PotionState,
     scratch_slot: Option<ItemStack>,
     mining: Option<Mining>,
+    /// Vivecraft's network: this window's VR pose for the server, others' for their models.
+    vivecraft: vivecraft::Vivecraft,
     /// The other players' cracks (`LevelRenderer.destroyingBlocks`): breaker id to the block,
     /// the stage (0..=9) and the game time it last changed.
     destroying: HashMap<i32, ([i32; 3], u8, i64)>,
@@ -3391,7 +3394,7 @@ impl Game<'_> {
         }
         // VR's QuestCraft mode (Vivecraft): from the right hand along the controller.
         #[cfg(target_os = "android")]
-        if let Some(hand) = horizon_client_render::android_runtime::xr_hand_matrices()[1] {
+        if let Some(hand) = horizon_client_render::android_runtime::xr_main_hand_matrix() {
             let eye = self.eye_position()?;
             let at = hand.w_axis;
             let dir = (-hand.z_axis.truncate()).normalize_or_zero();
@@ -11505,6 +11508,7 @@ impl<'a> Game<'a> {
             potions: Default::default(),
             scratch_slot: None,
             mining: None,
+            vivecraft: Default::default(),
             destroying: HashMap::new(),
             destroy_delay: 0,
             use_delay: 0,

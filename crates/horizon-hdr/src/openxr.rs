@@ -294,11 +294,7 @@ impl Presenter {
                 .map_err(Into::into)
                 .and_then(|()| -> Result<[xr::Space; 2]> {
                     let space = |action: &xr::Action<xr::Posef>| {
-                        action.create_space(
-                            &session.session,
-                            xr::Path::NULL,
-                            xr::Posef::IDENTITY,
-                        )
+                        action.create_space(&session.session, xr::Path::NULL, xr::Posef::IDENTITY)
                     };
                     Ok([space(&controls.aims[0])?, space(&controls.aims[1])?])
                 });
@@ -356,6 +352,25 @@ impl Presenter {
         self.pad
     }
 
+    /// Vibrate controller `hand` (0 left, 1 right) at `amplitude` (0 to 1) for `seconds`.
+    pub fn vibrate(&self, hand: usize, amplitude: f32, seconds: f32) {
+        let (Some(session), Some(controls)) = (&self.active, &self.runtime.controls) else {
+            return;
+        };
+        if !session.focused || hand > 1 {
+            return;
+        }
+        let pulse = xr::HapticVibration::new()
+            .amplitude(amplitude.clamp(0.0, 1.0))
+            .frequency(xr::FREQUENCY_UNSPECIFIED)
+            .duration(xr::Duration::from_nanos((seconds.max(0.0) * 1.0e9) as i64));
+        if let Err(error) =
+            controls.haptics[hand].apply_feedback(&session.session, xr::Path::NULL, &pulse)
+        {
+            log::warn!("Horizon OpenXR: vibration: {error}");
+        }
+    }
+
     pub fn fallback(&mut self, error: &dyn std::error::Error) {
         log::warn!("Horizon OpenXR: {error}; returning to flat mode");
         self.failed = true;
@@ -378,13 +393,19 @@ impl Presenter {
         };
         session.poll(&self.runtime.instance)?;
         self.pad = match &self.runtime.controls {
-            Some(controls) if session.focused => controls.read(&session.session).unwrap_or_else(|error| {
-                log::warn!("Horizon OpenXR: controllers: {error}");
-                Controllers::default()
-            }),
+            Some(controls) if session.focused => {
+                controls.read(&session.session).unwrap_or_else(|error| {
+                    log::warn!("Horizon OpenXR: controllers: {error}");
+                    Controllers::default()
+                })
+            }
             _ => Controllers::default(),
         };
-        let hand = if self.pad.triggers[0] > self.pad.triggers[1] + 0.3 { 0 } else { 1 };
+        let hand = if self.pad.triggers[0] > self.pad.triggers[1] + 0.3 {
+            0
+        } else {
+            1
+        };
         let pulled = [self.pad.triggers[0] > 0.5, self.pad.triggers[1] > 0.5];
         if session.running {
             let drawn = session.render(queue, menu, aspect, ui, hand, &mut draw, &mut hud);
@@ -411,6 +432,8 @@ struct Session {
     aims: Option<[xr::Space; 2]>,
     /// A small swapchain of one colour: the laser beam and its dot.
     beam: Option<Eye>,
+    /// The comfort vignette: black at the edges of the view, clear in the middle (filled once).
+    vignette: Option<Eye>,
     /// Where the laser meets the panel this frame, and which hand points.
     pointer: Option<[f32; 2]>,
     pointer_hand: usize,
@@ -501,6 +524,7 @@ impl Session {
             hud: None,
             aims: None,
             beam: None,
+            vignette: None,
             pointer: None,
             pointer_hand: 1,
             aim_local: [None; 2],
@@ -570,7 +594,8 @@ impl Session {
         let state = self.waiter.wait()?;
         self.stream.begin()?;
         let time = state.predicted_display_time;
-        let valid = xr::SpaceLocationFlags::ORIENTATION_VALID | xr::SpaceLocationFlags::POSITION_VALID;
+        let valid =
+            xr::SpaceLocationFlags::ORIENTATION_VALID | xr::SpaceLocationFlags::POSITION_VALID;
         self.aim_local = match &self.aims {
             Some(aims) => std::array::from_fn(|i| {
                 aims[i]
@@ -587,6 +612,9 @@ impl Session {
             .ok()
             .filter(|l| l.location_flags.contains(valid))
             .map(|l| l.pose);
+        if ui.vignette && self.vignette.is_none() {
+            self.vignette = self.make_vignette(queue);
+        }
         // A menu's panel stays where it opened; the play HUD goes to the wrist.
         if menu || ui.menu {
             if self.anchor.is_none() {
@@ -699,7 +727,8 @@ impl Session {
                             .pose(panel_pose())
                             .size(xr::Extent2Df {
                                 width,
-                                height: width * rect.extent.height as f32 / rect.extent.width as f32,
+                                height: width * rect.extent.height as f32
+                                    / rect.extent.width as f32,
                             })
                             .sub_image(panel.sub_image_rect(rect))
                     });
@@ -718,8 +747,34 @@ impl Session {
                             .size(size)
                             .sub_image(panel.sub_image_rect(rect))
                     });
+                let vignette = self
+                    .vignette
+                    .as_ref()
+                    .filter(|_| ui.vignette && self.anchor.is_none())
+                    .map(|image| {
+                        xr::CompositionLayerQuad::new()
+                            .space(&self.head)
+                            .layer_flags(alpha)
+                            .eye_visibility(xr::EyeVisibility::BOTH)
+                            .pose(xr::Posef {
+                                position: xr::Vector3f {
+                                    x: 0.0,
+                                    y: 0.0,
+                                    z: -VIGNETTE_DISTANCE,
+                                },
+                                ..xr::Posef::IDENTITY
+                            })
+                            .size(xr::Extent2Df {
+                                width: VIGNETTE_DISTANCE * 4.0,
+                                height: VIGNETTE_DISTANCE * 4.0,
+                            })
+                            .sub_image(image.sub_image())
+                    });
                 let mut layers: Vec<&xr::CompositionLayerBase<'_, xr::Vulkan>> = vec![&layer];
-                for quad in [&menu_quad, &wrist, &cross, &chat].into_iter().flatten() {
+                for quad in [&vignette, &menu_quad, &wrist, &cross, &chat]
+                    .into_iter()
+                    .flatten()
+                {
                     layers.push(quad);
                 }
                 if let Some((line, dot)) = &beam {
@@ -801,6 +856,35 @@ impl Session {
         Ok(Some(Composition::Stereo(views, with_hud)))
     }
 
+    /// The comfort vignette's picture: clear within about 35 degrees of the view's centre,
+    /// black from about 55 (at [`VIGNETTE_DISTANCE`], the quad spans 4 of it).
+    fn make_vignette(&mut self, queue: &wgpu::Queue) -> Option<Eye> {
+        const SIZE: u32 = 128;
+        let mut eye = Eye::new(
+            &self.session,
+            &self.device,
+            [SIZE, SIZE],
+            self.vk_format,
+            self.format,
+        )
+        .inspect_err(|error| log::warn!("Horizon OpenXR: no vignette: {error}"))
+        .ok()?;
+        let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                let u = (x as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
+                let v = (y as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
+                let t = ((u.hypot(v) - 0.35) / 0.35).clamp(0.0, 1.0);
+                let a = t * t * (3.0 - 2.0 * t);
+                rgba[((y * SIZE + x) * 4 + 3) as usize] = (a * 255.0) as u8;
+            }
+        }
+        eye.write(queue, &rgba)
+            .inspect_err(|error| log::warn!("Horizon OpenXR: vignette: {error}"))
+            .ok()?;
+        Some(eye)
+    }
+
     /// The pointing controller's ray in the room against the menu's panel at `anchor`;
     /// fills the beam's colour.
     fn laser(
@@ -817,11 +901,20 @@ impl Session {
         };
         self.pointer_hand = hand;
         if self.beam.is_none() {
-            self.beam = Eye::new(&self.session, &self.device, [4, 4], self.vk_format, self.format)
-                .inspect_err(|error| log::warn!("Horizon OpenXR: no laser: {error}"))
-                .ok();
+            self.beam = Eye::new(
+                &self.session,
+                &self.device,
+                [4, 4],
+                self.vk_format,
+                self.format,
+            )
+            .inspect_err(|error| log::warn!("Horizon OpenXR: no laser: {error}"))
+            .ok();
         }
-        self.beam.as_mut()?.fill(&self.device, queue, BEAM_COLOR).ok()?;
+        self.beam
+            .as_mut()?
+            .fill(&self.device, queue, BEAM_COLOR)
+            .ok()?;
         let origin = v3(pose.position);
         let dir = rotate(pose.orientation, [0.0, 0.0, -1.0]);
         // In the panel's own space it is the plane z = 0, facing +z.
@@ -848,11 +941,19 @@ impl Session {
         let y = scale(sub(end, origin), 1.0 / length);
         let to_head = sub(head, mid);
         let z = sub(to_head, scale(y, dot(to_head, y)));
-        let z = if len(z) < 1e-4 { [0.0, 0.0, 1.0] } else { scale(z, 1.0 / len(z)) };
+        let z = if len(z) < 1e-4 {
+            [0.0, 0.0, 1.0]
+        } else {
+            scale(z, 1.0 / len(z))
+        };
         let x = cross(y, z);
         let beam = xr::Posef {
             orientation: quat_from_axes(x, y, z),
-            position: xr::Vector3f { x: mid[0], y: mid[1], z: mid[2] },
+            position: xr::Vector3f {
+                x: mid[0],
+                y: mid[1],
+                z: mid[2],
+            },
         };
         // The dot sits just in front of what the beam ends on, facing the head.
         let toward = sub(head, end);
@@ -860,9 +961,18 @@ impl Session {
         let dot_at = add(end, toward);
         let dot = xr::Posef {
             orientation: anchor.orientation,
-            position: xr::Vector3f { x: dot_at[0], y: dot_at[1], z: dot_at[2] },
+            position: xr::Vector3f {
+                x: dot_at[0],
+                y: dot_at[1],
+                z: dot_at[2],
+            },
         };
-        Some(Laser { at, beam, dot, length })
+        Some(Laser {
+            at,
+            beam,
+            dot,
+            length,
+        })
     }
 
     fn tracked_views(&mut self, time: xr::Time) -> Result<Option<[xr::View; 2]>> {
@@ -910,6 +1020,8 @@ pub struct Ui {
     pub crosshair: Option<(xr::Rect2Di, f32)>,
     /// The chat's lines (lifted above the hotbar in VR), shown on the wrist above it.
     pub chat: Option<xr::Rect2Di>,
+    /// The comfort vignette darkens the view's edges (while the stick moves or turns).
+    pub vignette: bool,
 }
 
 /// A menu's panel when it opens: straight ahead of the head, level, at the usual distance,
@@ -917,7 +1029,11 @@ pub struct Ui {
 fn anchor_in_front(head: xr::Posef) -> xr::Posef {
     let f = rotate(head.orientation, [0.0, 0.0, -1.0]);
     let flat = [f[0], 0.0, f[2]];
-    let flat = if len(flat) < 1e-3 { [0.0, 0.0, -1.0] } else { scale(flat, 1.0 / len(flat)) };
+    let flat = if len(flat) < 1e-3 {
+        [0.0, 0.0, -1.0]
+    } else {
+        scale(flat, 1.0 / len(flat))
+    };
     let p = add(v3(head.position), scale(flat, PANEL_DISTANCE));
     // Turned about y so its +z (its front) faces back along `flat`.
     let angle = (-flat[0]).atan2(-flat[2]);
@@ -928,7 +1044,11 @@ fn anchor_in_front(head: xr::Posef) -> xr::Posef {
             z: 0.0,
             w: (angle * 0.5).cos(),
         },
-        position: xr::Vector3f { x: p[0], y: p[1], z: p[2] },
+        position: xr::Vector3f {
+            x: p[0],
+            y: p[1],
+            z: p[2],
+        },
     }
 }
 
@@ -936,8 +1056,18 @@ fn anchor_in_front(head: xr::Posef) -> xr::Posef {
 /// to lie along the forearm, about 20 cm wide.
 fn wrist_pose(aim: xr::Posef, rect: xr::Rect2Di) -> (xr::Posef, xr::Extent2Df) {
     let half = std::f32::consts::FRAC_PI_4;
-    let turn_z = xr::Quaternionf { x: 0.0, y: 0.0, z: half.sin(), w: half.cos() };
-    let turn_y = xr::Quaternionf { x: 0.0, y: half.sin(), z: 0.0, w: half.cos() };
+    let turn_z = xr::Quaternionf {
+        x: 0.0,
+        y: 0.0,
+        z: half.sin(),
+        w: half.cos(),
+    };
+    let turn_y = xr::Quaternionf {
+        x: 0.0,
+        y: half.sin(),
+        z: 0.0,
+        w: half.cos(),
+    };
     let orientation = quat_mul(quat_mul(aim.orientation, turn_z), turn_y);
     let offset = rotate(orientation, [-0.136, 0.12, 0.05]);
     let p = add(v3(aim.position), offset);
@@ -945,7 +1075,11 @@ fn wrist_pose(aim: xr::Posef, rect: xr::Rect2Di) -> (xr::Posef, xr::Extent2Df) {
     (
         xr::Posef {
             orientation,
-            position: xr::Vector3f { x: p[0], y: p[1], z: p[2] },
+            position: xr::Vector3f {
+                x: p[0],
+                y: p[1],
+                z: p[2],
+            },
         },
         xr::Extent2Df {
             width,
@@ -954,18 +1088,30 @@ fn wrist_pose(aim: xr::Posef, rect: xr::Rect2Di) -> (xr::Posef, xr::Extent2Df) {
     )
 }
 
-/// The chat's lines on the wrist: a wider quad in the hotbar's plane, its bottom edge just
-/// above the hotbar's top, centred on it (lines grow upward from the bar).
-fn wrist_chat_pose(aim: xr::Posef, bar: xr::Rect2Di, chat: xr::Rect2Di) -> (xr::Posef, xr::Extent2Df) {
+/// The band above the hotbar (the chat's lines, the action bar) on the wrist: a wider quad in
+/// the hotbar's plane, its bottom edge just above the hotbar's top, centred on it.
+fn wrist_chat_pose(
+    aim: xr::Posef,
+    bar: xr::Rect2Di,
+    chat: xr::Rect2Di,
+) -> (xr::Posef, xr::Extent2Df) {
     let (bar_pose, bar_size) = wrist_pose(aim, bar);
-    let width = 0.28;
+    // Its pixels three quarters the hotbar's size: the chat's 320 GUI pixels about 28 cm.
+    let width = bar_size.width * 0.75 * chat.extent.width as f32 / bar.extent.width.max(1) as f32;
     let height = width * chat.extent.height as f32 / chat.extent.width.max(1) as f32;
     let up = bar_size.height * 0.5 + 0.005 + height * 0.5;
-    let p = add(v3(bar_pose.position), rotate(bar_pose.orientation, [0.0, up, 0.0]));
+    let p = add(
+        v3(bar_pose.position),
+        rotate(bar_pose.orientation, [0.0, up, 0.0]),
+    );
     (
         xr::Posef {
             orientation: bar_pose.orientation,
-            position: xr::Vector3f { x: p[0], y: p[1], z: p[2] },
+            position: xr::Vector3f {
+                x: p[0],
+                y: p[1],
+                z: p[2],
+            },
         },
         xr::Extent2Df { width, height },
     )
@@ -1035,7 +1181,8 @@ impl Eye {
         let (width, height) = (width.min(max), height.min(max));
         let swapchain = session.create_swapchain(&xr::SwapchainCreateInfo {
             create_flags: xr::SwapchainCreateFlags::EMPTY,
-            usage_flags: xr::SwapchainUsageFlags::COLOR_ATTACHMENT,
+            usage_flags: xr::SwapchainUsageFlags::COLOR_ATTACHMENT
+                | xr::SwapchainUsageFlags::TRANSFER_DST,
             format: vk_format.as_raw() as _,
             sample_count: 1,
             width,
@@ -1068,7 +1215,8 @@ impl Eye {
                                 sample_count: 1,
                                 dimension: wgpu::TextureDimension::D2,
                                 format,
-                                usage: wgpu::TextureUses::COLOR_TARGET,
+                                usage: wgpu::TextureUses::COLOR_TARGET
+                                    | wgpu::TextureUses::COPY_DST,
                                 memory_flags: hal::MemoryFlags::empty(),
                                 view_formats: vec![],
                             },
@@ -1087,7 +1235,8 @@ impl Eye {
                             sample_count: 1,
                             dimension: wgpu::TextureDimension::D2,
                             format,
-                            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                                | wgpu::TextureUsages::COPY_DST,
                             view_formats: &[],
                         },
                         wgpu::TextureUses::UNINITIALIZED,
@@ -1130,7 +1279,12 @@ impl Eye {
     }
 
     /// Every pixel one colour (the laser's swapchain).
-    fn fill(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, color: wgpu::Color) -> Result<()> {
+    fn fill(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        color: wgpu::Color,
+    ) -> Result<()> {
         let index = self.swapchain.acquire_image()?;
         self.swapchain.wait_image(xr::Duration::INFINITE)?;
         let view = self.images[index as usize].create_view(&Default::default());
@@ -1151,6 +1305,31 @@ impl Eye {
             ..Default::default()
         }));
         queue.submit([encoder.finish()]);
+        self.swapchain.release_image()?;
+        Ok(())
+    }
+
+    /// Fill the image with `rgba` (four bytes a pixel, row by row), once: the compositor keeps
+    /// showing the last released image.
+    fn write(&mut self, queue: &wgpu::Queue, rgba: &[u8]) -> Result<()> {
+        let index = self.swapchain.acquire_image()?;
+        self.swapchain.wait_image(xr::Duration::INFINITE)?;
+        let [width, height] = self.size();
+        queue.write_texture(
+            self.images[index as usize].as_image_copy(),
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([]);
         self.swapchain.release_image()?;
         Ok(())
     }
@@ -1219,6 +1398,8 @@ struct Controls {
     right_click: xr::Action<bool>,
     /// Where each controller points (the laser).
     aims: [xr::Action<xr::Posef>; 2],
+    /// Each controller's vibration (left, right).
+    haptics: [xr::Action<xr::Haptic>; 2],
 }
 
 impl Controls {
@@ -1242,6 +1423,10 @@ impl Controls {
                 set.create_action("left_aim", "Left aim", &[])?,
                 set.create_action("right_aim", "Right aim", &[])?,
             ],
+            haptics: [
+                set.create_action("left_haptic", "Left vibration", &[])?,
+                set.create_action("right_haptic", "Right vibration", &[])?,
+            ],
             set,
         };
         let path = |p: &str| instance.string_to_path(p);
@@ -1251,8 +1436,14 @@ impl Controls {
             &[
                 xr::Binding::new(&c.left_stick, path("/user/hand/left/input/thumbstick")?),
                 xr::Binding::new(&c.right_stick, path("/user/hand/right/input/thumbstick")?),
-                xr::Binding::new(&c.left_trigger, path("/user/hand/left/input/trigger/value")?),
-                xr::Binding::new(&c.right_trigger, path("/user/hand/right/input/trigger/value")?),
+                xr::Binding::new(
+                    &c.left_trigger,
+                    path("/user/hand/left/input/trigger/value")?,
+                ),
+                xr::Binding::new(
+                    &c.right_trigger,
+                    path("/user/hand/right/input/trigger/value")?,
+                ),
                 xr::Binding::new(&c.left_grip, path("/user/hand/left/input/squeeze/value")?),
                 xr::Binding::new(&c.right_grip, path("/user/hand/right/input/squeeze/value")?),
                 xr::Binding::new(&c.a, path("/user/hand/right/input/a/click")?),
@@ -1260,10 +1451,18 @@ impl Controls {
                 xr::Binding::new(&c.x, path("/user/hand/left/input/x/click")?),
                 xr::Binding::new(&c.y, path("/user/hand/left/input/y/click")?),
                 xr::Binding::new(&c.menu, path("/user/hand/left/input/menu/click")?),
-                xr::Binding::new(&c.left_click, path("/user/hand/left/input/thumbstick/click")?),
-                xr::Binding::new(&c.right_click, path("/user/hand/right/input/thumbstick/click")?),
+                xr::Binding::new(
+                    &c.left_click,
+                    path("/user/hand/left/input/thumbstick/click")?,
+                ),
+                xr::Binding::new(
+                    &c.right_click,
+                    path("/user/hand/right/input/thumbstick/click")?,
+                ),
                 xr::Binding::new(&c.aims[0], path("/user/hand/left/input/aim/pose")?),
                 xr::Binding::new(&c.aims[1], path("/user/hand/right/input/aim/pose")?),
+                xr::Binding::new(&c.haptics[0], path("/user/hand/left/output/haptic")?),
+                xr::Binding::new(&c.haptics[1], path("/user/hand/right/output/haptic")?),
             ],
         )?;
         Ok(controls)
@@ -1316,10 +1515,17 @@ struct Laser {
 }
 
 const BEAM_WIDTH: f32 = 0.004;
+/// How far ahead of the eyes the comfort vignette's quad sits, in metres.
+const VIGNETTE_DISTANCE: f32 = 0.5;
 const DOT_SIZE: f32 = 0.02;
 /// How far the beam reaches when it points past the panel, in metres.
 const LASER_REACH: f32 = 3.0;
-const BEAM_COLOR: wgpu::Color = wgpu::Color { r: 0.35, g: 0.85, b: 1.0, a: 1.0 };
+const BEAM_COLOR: wgpu::Color = wgpu::Color {
+    r: 0.35,
+    g: 0.85,
+    b: 1.0,
+    a: 1.0,
+};
 
 fn v3(v: xr::Vector3f) -> [f32; 3] {
     [v.x, v.y, v.z]
@@ -1340,10 +1546,19 @@ fn len(a: [f32; 3]) -> f32 {
     dot(a, a).sqrt()
 }
 fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 fn conjugate(q: xr::Quaternionf) -> xr::Quaternionf {
-    xr::Quaternionf { x: -q.x, y: -q.y, z: -q.z, w: q.w }
+    xr::Quaternionf {
+        x: -q.x,
+        y: -q.y,
+        z: -q.z,
+        w: q.w,
+    }
 }
 fn quat_mul(a: xr::Quaternionf, b: xr::Quaternionf) -> xr::Quaternionf {
     xr::Quaternionf {
@@ -1365,16 +1580,41 @@ fn quat_from_axes(x: [f32; 3], y: [f32; 3], z: [f32; 3]) -> xr::Quaternionf {
     let trace = m00 + m11 + m22;
     let (w, qx, qy, qz) = if trace > 0.0 {
         let s = (trace + 1.0).sqrt() * 2.0;
-        (0.25 * s, (y[2] - z[1]) / s, (z[0] - x[2]) / s, (x[1] - y[0]) / s)
+        (
+            0.25 * s,
+            (y[2] - z[1]) / s,
+            (z[0] - x[2]) / s,
+            (x[1] - y[0]) / s,
+        )
     } else if m00 > m11 && m00 > m22 {
         let s = (1.0 + m00 - m11 - m22).sqrt() * 2.0;
-        ((y[2] - z[1]) / s, 0.25 * s, (y[0] + x[1]) / s, (z[0] + x[2]) / s)
+        (
+            (y[2] - z[1]) / s,
+            0.25 * s,
+            (y[0] + x[1]) / s,
+            (z[0] + x[2]) / s,
+        )
     } else if m11 > m22 {
         let s = (1.0 + m11 - m00 - m22).sqrt() * 2.0;
-        ((z[0] - x[2]) / s, (y[0] + x[1]) / s, 0.25 * s, (z[1] + y[2]) / s)
+        (
+            (z[0] - x[2]) / s,
+            (y[0] + x[1]) / s,
+            0.25 * s,
+            (z[1] + y[2]) / s,
+        )
     } else {
         let s = (1.0 + m22 - m00 - m11).sqrt() * 2.0;
-        ((x[1] - y[0]) / s, (z[0] + x[2]) / s, (z[1] + y[2]) / s, 0.25 * s)
+        (
+            (x[1] - y[0]) / s,
+            (z[0] + x[2]) / s,
+            (z[1] + y[2]) / s,
+            0.25 * s,
+        )
     };
-    xr::Quaternionf { x: qx, y: qy, z: qz, w }
+    xr::Quaternionf {
+        x: qx,
+        y: qy,
+        z: qz,
+        w,
+    }
 }

@@ -22,6 +22,9 @@ pub(crate) fn register() {
     if let Err(e) = super::cosmetics::register() {
         log::error!("Cosmetics: their hooks came too late: {e}");
     }
+    if let Err(e) = horizon_client_render::xr_settings::register() {
+        log::error!("VR: its settings came too late: {e}");
+    }
 }
 
 /// The models of the world a window shows: its own first, then the other players and mannequins.
