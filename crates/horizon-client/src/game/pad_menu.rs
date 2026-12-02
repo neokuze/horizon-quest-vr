@@ -657,6 +657,8 @@ impl Game<'_> {
         // press and its release go to the menu together or not at all.
         use std::sync::atomic::{AtomicBool, Ordering};
         static HELD: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+        // The trigger went down on a text field (looked at before the click moves the focus).
+        static ON_FIELD: AtomicBool = AtomicBool::new(false);
         let keyboard = super::android_ime::ime_shown();
         // The grip is the right button: split a stack, place one at a time.
         for (right, change) in [(false, pointer.click), (true, pointer.right_click)] {
@@ -677,7 +679,15 @@ impl Game<'_> {
                 if pass { "menu" } else { "dropped" }
             );
             if pass {
+                if !right && pressed {
+                    ON_FIELD.store(self.touch_tap_on_field(), Ordering::Relaxed);
+                }
                 self.pad_pointer_button(event_loop, right, pressed);
+                // A click on a text field brings the keyboard up, elsewhere puts it away, as a
+                // tap does (it shows once the trigger is let go: `xr_trigger_held`).
+                if !right && !pressed {
+                    self.touch_ime_tap(ON_FIELD.load(Ordering::Relaxed));
+                }
             }
         }
     }

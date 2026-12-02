@@ -854,7 +854,7 @@ impl Game<'_> {
     }
 
     /// Whether the pointer (where a tap just went down) is inside a text field's box.
-    fn touch_tap_on_field(&self) -> bool {
+    pub(super) fn touch_tap_on_field(&self) -> bool {
         let targets = self.pad_visible_targets();
         if super::pad_menu::field_at(&targets, self.cursor) {
             return true;
@@ -1165,8 +1165,15 @@ impl Game<'_> {
     /// VR's Y held over a menu: the keyboard for the text field in focus, as a tap on it.
     #[cfg(target_os = "android")]
     pub(super) fn touch_ime_summon(&mut self) {
+        self.touch_ime_tap(true);
+    }
+
+    /// VR's laser clicked a menu: on a text field the keyboard comes up, elsewhere it goes
+    /// away, as a tap does.
+    #[cfg(target_os = "android")]
+    pub(super) fn touch_ime_tap(&mut self, on_field: bool) {
         self.touch.ime_retap = true;
-        self.touch.ime_tap_field = true;
+        self.touch.ime_tap_field = on_field;
     }
 
     #[cfg(target_os = "android")]
@@ -1183,6 +1190,20 @@ impl Game<'_> {
         // Only a tap inside a text field's box brings the keyboard up; a tap anywhere else puts
         // it away.
         let chat = self.screen == super::Screen::Chat;
+        // The keyboard went away by itself (its own close or Done, seen on screen before): the
+        // field waits for another tap or Y, as after the player's Done. Not the chat's, which
+        // would only pop up again.
+        static SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let visible = android_ime::ime_shown();
+        if self.touch.ime_shown && visible {
+            SEEN.store(true, std::sync::atomic::Ordering::Relaxed);
+        } else if self.touch.ime_shown
+            && !chat
+            && SEEN.swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            self.touch.ime_shown = false;
+            self.touch.ime_armed = false;
+        }
         let tap = self.touch.ime_retap.then_some(self.touch.ime_tap_field);
         if !focused || tap == Some(false) {
             self.touch.ime_armed = false;

@@ -154,6 +154,7 @@ impl Presenter {
         }
         // Holding Y opens the chat and its keyboard; a short press is still Y (the inventory),
         // sent when it lets go.
+        crate::android_runtime::note_xr_y(controllers.y);
         if controllers.y {
             let since = *self.y_since.get_or_insert_with(std::time::Instant::now);
             if !self.y_held && since.elapsed() >= std::time::Duration::from_millis(600) {

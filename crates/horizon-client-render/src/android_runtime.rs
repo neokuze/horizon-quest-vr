@@ -364,12 +364,24 @@ pub fn set_xr_pointer(pointer: Option<([f32; 2], bool, bool, bool)>) {
 /// When the laser's trigger or grip was last let go.
 static XR_RELEASED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
-/// VR: the laser's trigger or grip is held on the menu panel, or was let go a moment ago (the
-/// click's tail still reaches whatever pops up under the laser).
+/// Y is held down (it summons the keyboard; the glue reports it every frame).
+static XR_Y: AtomicBool = AtomicBool::new(false);
+
+/// Y down or up this frame, as the controller has it.
+pub fn note_xr_y(held: bool) {
+    if XR_Y.swap(held, Ordering::Relaxed) && !held {
+        *lock(&XR_RELEASED) = Some(std::time::Instant::now());
+    }
+}
+
+/// VR: the laser's trigger or grip is held on the menu panel, or Y is, or one was let go a
+/// moment ago. Meta's keyboard takes a button's release as Done: shown under a held button it
+/// would close at once (or press the key under the laser), so it waits for this to pass.
 pub fn xr_trigger_held() -> bool {
     let p = lock(&XR_POINTER);
     p.held
         || p.right_held
+        || XR_Y.load(Ordering::Relaxed)
         || lock(&XR_RELEASED).is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(350))
 }
 

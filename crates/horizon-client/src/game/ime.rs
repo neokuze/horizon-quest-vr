@@ -50,7 +50,16 @@ impl Game<'_> {
         if want != self.ime_allowed
             && let Some(window) = &self.window
         {
-            window.set_ime_allowed(want);
+            // VR (Quest): the keyboard is the Java bridge's (`android_ime`), wired to the game.
+            // winit's own request shows Meta's keyboard over the activity's view, whose typing
+            // reaches nothing: a second keyboard that can't type.
+            #[cfg(target_os = "android")]
+            let bridge_only = horizon_client_render::xr_settings::vr_build();
+            #[cfg(not(target_os = "android"))]
+            let bridge_only = false;
+            if !bridge_only {
+                window.set_ime_allowed(want);
+            }
             self.ime_allowed = want;
             // The field lost the focus (or a new one took it): the composition
             // and the candidate window's place belong to the old one.

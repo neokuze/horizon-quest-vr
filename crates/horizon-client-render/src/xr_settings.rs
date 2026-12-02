@@ -254,6 +254,11 @@ impl Page for VrPage {
     }
 }
 
+/// This is the VR build (feature `vr`), which crates without the feature ask here.
+pub fn vr_build() -> bool {
+    cfg!(feature = "vr")
+}
+
 /// Registers the settings and the page, in the VR build only. Before the game starts.
 pub fn register() -> Result<(), horizon_hooks::TooLate> {
     if cfg!(feature = "vr") {
