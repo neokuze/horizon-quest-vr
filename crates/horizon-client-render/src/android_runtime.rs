@@ -404,17 +404,20 @@ pub fn take_xr_pointer() -> XrPointer {
 pub fn xr_pad() -> PadState {
     let mut pad = *lock(&XR_PAD);
     let now = std::time::Instant::now();
-    // A bow in the main hand: use (the other hand's trigger) draws only once that hand has
-    // nocked, its trigger pulled at the string, near the bow; it stays drawn while held.
+    // A bow in the main hand is held in the other one: the main hand's trigger, pulled at the
+    // bow, nocks and draws (use) for as long as it stays pulled; with a bow it never attacks.
     if XR_BOW.load(Ordering::Relaxed) {
-        if pad.triggers[0] <= 0.3 {
+        if pad.triggers[1] <= 0.3 {
             XR_NOCKED.store(false, Ordering::Relaxed);
         } else if !XR_NOCKED.load(Ordering::Relaxed) && xr_hands_close(NOCK_REACH) {
             XR_NOCKED.store(true, Ordering::Relaxed);
         }
-        if !XR_NOCKED.load(Ordering::Relaxed) {
-            pad.triggers[0] = 0.0;
-        }
+        pad.triggers[0] = if XR_NOCKED.load(Ordering::Relaxed) {
+            1.0
+        } else {
+            0.0
+        };
+        pad.triggers[1] = 0.0;
     }
     if lock(&XR_SWING).attack_until.is_some_and(|t| now < t) {
         pad.triggers[1] = 1.0;
@@ -433,8 +436,9 @@ pub fn xr_pad() -> PadState {
 static XR_BOW: AtomicBool = AtomicBool::new(false);
 /// The other hand nocked an arrow and keeps its trigger pulled.
 static XR_NOCKED: AtomicBool = AtomicBool::new(false);
-/// How near the bow hand the string hand must be to nock, in metres.
-const NOCK_REACH: f32 = 0.25;
+/// How near the bow hand the string hand must be to nock, in metres (the controllers' middles:
+/// a hand at the bow's grip is some 10 to 20 cm from it).
+const NOCK_REACH: f32 = 0.35;
 
 /// The game says, every frame, whether the main hand holds a bow in QuestCraft mode.
 pub fn xr_bow_held(held: bool) {

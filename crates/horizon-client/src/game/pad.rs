@@ -1204,9 +1204,9 @@ impl Game<'_> {
         self.xr_ranged(main);
     }
 
-    /// The bow and the crossbow aimed with the hands (QuestCraft mode). The bow: the other
-    /// hand nocks at the string (its trigger pulled near the bow, `xr_bow_held`), draws back
-    /// and lets go; the arrow flies from the string hand through the bow hand. The crossbow,
+    /// The bow and the crossbow aimed with the hands (QuestCraft mode). The bow, held in the
+    /// other hand: the main hand nocks at it (its trigger pulled near the bow, `xr_bow_held`),
+    /// draws back and lets go; the arrow flies from the string hand through the bow hand. The crossbow,
     /// loaded: it shoots where the hand points, as a gun. Both turn the player that way, so a
     /// server shoots the same way. The controllers buzz as the string draws and kick on the
     /// shot.
@@ -1224,7 +1224,8 @@ impl Game<'_> {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let drawing = bow && self.using.is_some();
         if drawing && let [Some(a), Some(b)] = xr::xr_hand_positions() {
-            let (bow_at, string) = if main == 1 { (b, a) } else { (a, b) };
+            // The bow in the other hand, the string in the main one.
+            let (bow_at, string) = if main == 1 { (a, b) } else { (b, a) };
             let pull = bow_at.distance(string);
             if pull > 0.1
                 && let Some((yaw, pitch)) = xr::xr_look_along(bow_at - string)
@@ -1239,11 +1240,11 @@ impl Game<'_> {
             {
                 state.0 = Some(Instant::now());
                 let tension = (pull / 0.6).clamp(0.0, 1.0);
-                xr::xr_vibrate(xr::XrHand::Off, 0.08 + 0.4 * tension, 0.02);
+                xr::xr_vibrate(xr::XrHand::Main, 0.08 + 0.4 * tension, 0.02);
             }
         }
         if state.1 && !drawing {
-            xr::xr_vibrate(xr::XrHand::Main, 0.7, 0.06);
+            xr::xr_vibrate(xr::XrHand::Off, 0.7, 0.06);
         }
         state.1 = drawing;
         let loaded = questcraft
