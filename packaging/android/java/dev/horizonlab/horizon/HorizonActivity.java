@@ -4,6 +4,7 @@ import android.app.NativeActivity;
 import android.content.Context;
 import android.os.Bundle;
 import android.text.InputType;
+import android.util.Log;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -48,6 +49,10 @@ public class HorizonActivity extends NativeActivity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
+        int code = e.getKeyCode();
+        if (code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_DEL || code == KeyEvent.KEYCODE_UNKNOWN) {
+            Log.i("HorizonIme", "window key action " + e.getAction() + " code " + code + " device " + e.getDeviceId());
+        }
         if (e.getAction() == KeyEvent.ACTION_MULTIPLE && e.getKeyCode() == KeyEvent.KEYCODE_UNKNOWN
                 && e.getCharacters() != null) {
             nativeText(e.getCharacters());
@@ -328,6 +333,7 @@ public class HorizonActivity extends NativeActivity {
 
     /** Called from the game thread while a text field has the focus. */
     public void showKeyboard(final boolean show) {
+        Log.i("HorizonIme", "showKeyboard " + show);
         runOnUiThread(new Toggle(this, show));
     }
 
@@ -396,6 +402,7 @@ public class HorizonActivity extends NativeActivity {
 
                 @Override
                 public boolean commitText(CharSequence text, int pos) {
+                    Log.i("HorizonIme", "commitText length " + text.length());
                     // The committed text takes the place of what was being composed.
                     replaceComposing(text.toString());
                     composing = "";
@@ -404,6 +411,7 @@ public class HorizonActivity extends NativeActivity {
 
                 @Override
                 public boolean setComposingText(CharSequence text, int pos) {
+                    Log.i("HorizonIme", "setComposingText length " + text.length());
                     replaceComposing(text.toString());
                     return true;
                 }
@@ -440,12 +448,14 @@ public class HorizonActivity extends NativeActivity {
 
                 @Override
                 public boolean deleteSurroundingText(int before, int after) {
+                    Log.i("HorizonIme", "deleteSurroundingText " + before);
                     for (int i = 0; i < before; i++) nativeKey(1);
                     return true;
                 }
 
                 @Override
                 public boolean performEditorAction(int action) {
+                    Log.i("HorizonIme", "performEditorAction " + action);
                     composing = "";
                     nativeKey(2);
                     return true;
@@ -453,6 +463,7 @@ public class HorizonActivity extends NativeActivity {
 
                 @Override
                 public boolean sendKeyEvent(KeyEvent e) {
+                    Log.i("HorizonIme", "sendKeyEvent action " + e.getAction() + " code " + e.getKeyCode());
                     if (e.getAction() == KeyEvent.ACTION_MULTIPLE && e.getCharacters() != null) {
                         // A whole string at once (KEYCODE_UNKNOWN with its characters).
                         nativeText(e.getCharacters());

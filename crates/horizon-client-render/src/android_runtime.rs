@@ -348,6 +348,9 @@ pub fn set_xr_pointer(pointer: Option<([f32; 2], bool, bool, bool)>) {
     let right_held = pointer.is_some_and(|(_, _, right, _)| right);
     p.at = pointer.map(|(at, ..)| at);
     p.shift = pointer.is_some_and(|(.., shift)| shift);
+    if (p.held && !held) || (p.right_held && !right_held) {
+        *lock(&XR_RELEASED) = Some(std::time::Instant::now());
+    }
     if held != p.held {
         p.held = held;
         p.click = Some(held);
@@ -356,6 +359,18 @@ pub fn set_xr_pointer(pointer: Option<([f32; 2], bool, bool, bool)>) {
         p.right_held = right_held;
         p.right_click = Some(right_held);
     }
+}
+
+/// When the laser's trigger or grip was last let go.
+static XR_RELEASED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// VR: the laser's trigger or grip is held on the menu panel, or was let go a moment ago (the
+/// click's tail still reaches whatever pops up under the laser).
+pub fn xr_trigger_held() -> bool {
+    let p = lock(&XR_POINTER);
+    p.held
+        || p.right_held
+        || lock(&XR_RELEASED).is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(350))
 }
 
 /// VR: the laser's Shift (the other hand's trigger) is held over a menu.

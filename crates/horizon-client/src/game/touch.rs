@@ -1190,12 +1190,29 @@ impl Game<'_> {
             self.touch.ime_armed = true;
         }
         let want = focused && (chat || self.touch.ime_armed);
-        if want != self.touch.ime_shown || (want && tap == Some(true)) {
+        // VR: the keyboard waits for the laser's trigger to be let go. Shown under a held
+        // trigger, the release lands on the key under the laser: Enter creates the world.
+        let held = horizon_client_render::android_runtime::xr_trigger_held();
+        // The keyboard's Done within a moment of it showing is the summoning click's tail (Meta's
+        // keyboard takes it): not the player's, so the keyboard stays.
+        static SHOWN_AT: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+        if (want != self.touch.ime_shown || (want && tap == Some(true))) && !(want && held) {
             self.touch.ime_shown = want;
             android_ime::show(want);
+            if want {
+                *SHOWN_AT.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    Some(Instant::now());
+            }
         }
+        let fresh = SHOWN_AT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(800));
         self.touch.ime_retap = false;
         for input in android_ime::take() {
+            if fresh && matches!(input, ImeInput::Enter) && !chat {
+                continue;
+            }
             self.last_input = Instant::now();
             if matches!(input, ImeInput::Enter) && !chat && self.sign_edit.is_none() && self.book.is_none() {
                 // Done on the keyboard: it goes away, the field keeps its text.

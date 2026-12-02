@@ -653,21 +653,32 @@ impl Game<'_> {
             }
         }
         // Meta's keyboard floats over the menu: a trigger pulled on its keys is the keyboard's,
-        // not a click on the menu behind (Create New World, or a field losing the focus).
-        // A press is let go of, so nothing stays held.
+        // not a click on the menu behind (Create New World, or a field losing the focus). A
+        // press and its release go to the menu together or not at all.
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static HELD: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
         let keyboard = super::android_ime::ime_shown();
-        if let Some(pressed) = pointer.click
-            && (pointer.at.is_some() || !pressed)
-            && (!keyboard || !pressed)
-        {
-            self.pad_pointer_button(event_loop, false, pressed);
-        }
         // The grip is the right button: split a stack, place one at a time.
-        if let Some(pressed) = pointer.right_click
-            && (pointer.at.is_some() || !pressed)
-            && (!keyboard || !pressed)
-        {
-            self.pad_pointer_button(event_loop, true, pressed);
+        for (right, change) in [(false, pointer.click), (true, pointer.right_click)] {
+            let Some(pressed) = change else { continue };
+            let held = &HELD[usize::from(right)];
+            let pass = if pressed {
+                let pass = pointer.at.is_some() && !keyboard;
+                held.store(pass, Ordering::Relaxed);
+                pass
+            } else {
+                held.swap(false, Ordering::Relaxed)
+            };
+            log::info!(
+                "Horizon VR click: {} {} keyboard {keyboard} on panel {} -> {}",
+                if right { "grip" } else { "trigger" },
+                if pressed { "down" } else { "up" },
+                pointer.at.is_some(),
+                if pass { "menu" } else { "dropped" }
+            );
+            if pass {
+                self.pad_pointer_button(event_loop, right, pressed);
+            }
         }
     }
 
