@@ -652,14 +652,20 @@ impl Game<'_> {
                 self.pad_pointer_to(event_loop, at);
             }
         }
+        // Meta's keyboard floats over the menu: a trigger pulled on its keys is the keyboard's,
+        // not a click on the menu behind (Create New World, or a field losing the focus).
+        // A press is let go of, so nothing stays held.
+        let keyboard = super::android_ime::ime_shown();
         if let Some(pressed) = pointer.click
             && (pointer.at.is_some() || !pressed)
+            && (!keyboard || !pressed)
         {
             self.pad_pointer_button(event_loop, false, pressed);
         }
         // The grip is the right button: split a stack, place one at a time.
         if let Some(pressed) = pointer.right_click
             && (pointer.at.is_some() || !pressed)
+            && (!keyboard || !pressed)
         {
             self.pad_pointer_button(event_loop, true, pressed);
         }

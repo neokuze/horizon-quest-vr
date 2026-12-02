@@ -41,8 +41,20 @@ public class HorizonActivity extends NativeActivity {
     static native void nativeAccountRefreshed();
     /** The soft keyboard's height in window pixels, 0 when hidden. */
     static native void nativeImeInset(int px);
+    /** The soft keyboard is on screen (an overlay one in VR has no height). */
+    static native void nativeImeShown(boolean shown);
 
     private TextSink sink;
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        if (e.getAction() == KeyEvent.ACTION_MULTIPLE && e.getKeyCode() == KeyEvent.KEYCODE_UNKNOWN
+                && e.getCharacters() != null) {
+            nativeText(e.getCharacters());
+            return true;
+        }
+        return super.dispatchKeyEvent(e);
+    }
     private volatile boolean quitting;
 
     @Override
@@ -56,6 +68,7 @@ public class HorizonActivity extends NativeActivity {
         renewAccount();
         hideSystemBars();
         watchKeyboard();
+        listenForTestInput();
     }
 
     /** Tells the game how tall the soft keyboard is, so the chat can sit above it. */
@@ -78,6 +91,10 @@ public class HorizonActivity extends NativeActivity {
                 }
                 try {
                     nativeImeInset(ime);
+                    if (android.os.Build.VERSION.SDK_INT >= 30) {
+                        boolean shown = in.isVisible(android.view.WindowInsets.Type.ime());
+                        nativeImeShown(shown);
+                    }
                 } catch (UnsatisfiedLinkError e) {
                     // An older library: the chat stays where it is.
                 }
@@ -282,6 +299,33 @@ public class HorizonActivity extends NativeActivity {
         });
     }
 
+    /**
+     * Testing over adb: {@code am broadcast -a dev.horizonlab.horizon.IME_TEXT --es text "abc"}
+     * (or {@code --ei key 1} for backspace, 2 for enter) hands the game what the soft keyboard
+     * would. Only senders holding DUMP (adb's shell, the system) reach it; other apps can't.
+     */
+    private void listenForTestInput() {
+        android.content.BroadcastReceiver receiver = new android.content.BroadcastReceiver() {
+            @Override
+            public void onReceive(Context c, android.content.Intent i) {
+                String text = i.getStringExtra("text");
+                if (text != null) {
+                    nativeText(text);
+                }
+                int key = i.getIntExtra("key", 0);
+                if (key != 0) {
+                    nativeKey(key);
+                }
+            }
+        };
+        android.content.IntentFilter filter = new android.content.IntentFilter("dev.horizonlab.horizon.IME_TEXT");
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(receiver, filter, android.Manifest.permission.DUMP, null, Context.RECEIVER_EXPORTED);
+        } else {
+            registerReceiver(receiver, filter, android.Manifest.permission.DUMP, null);
+        }
+    }
+
     /** Called from the game thread while a text field has the focus. */
     public void showKeyboard(final boolean show) {
         runOnUiThread(new Toggle(this, show));
@@ -379,6 +423,16 @@ public class HorizonActivity extends NativeActivity {
                 }
 
                 @Override
+                public boolean setComposingRegion(int start, int end) {
+                    return true;
+                }
+
+                @Override
+                public boolean commitCompletion(android.view.inputmethod.CompletionInfo c) {
+                    return commitText(c.getText(), 1);
+                }
+
+                @Override
                 public boolean finishComposingText() {
                     composing = "";
                     return true;
@@ -399,7 +453,10 @@ public class HorizonActivity extends NativeActivity {
 
                 @Override
                 public boolean sendKeyEvent(KeyEvent e) {
-                    if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                    if (e.getAction() == KeyEvent.ACTION_MULTIPLE && e.getCharacters() != null) {
+                        // A whole string at once (KEYCODE_UNKNOWN with its characters).
+                        nativeText(e.getCharacters());
+                    } else if (e.getAction() == KeyEvent.ACTION_DOWN) {
                         int code = e.getKeyCode();
                         if (code == KeyEvent.KEYCODE_DEL) {
                             nativeKey(1);

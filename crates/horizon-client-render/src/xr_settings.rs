@@ -1,5 +1,5 @@
 //! VR's own settings (the Quest build, feature `vr`): the control mode, turning, the comfort
-//! vignette and the controllers' vibration, kept in `horizon-vr.txt` and set on the pause
+//! vignette, the controllers' vibration and the guide selector, kept in `horizon-vr.txt` and set on the pause
 //! menu's VR page. The main hand is the game's own setting (Skin Customization's Main Hand),
 //! which the page flips through [`request_main_hand_flip`].
 
@@ -25,6 +25,9 @@ pub struct Settings {
     pub vignette: bool,
     /// Vibrate the controllers on hits, breaking blocks and damage.
     pub haptics: bool,
+    /// The guide selector: a bright line on a dark rim around the block aimed at, and a gold
+    /// box around the creature aimed at (else vanilla's outline).
+    pub guide: bool,
 }
 
 impl Default for Settings {
@@ -34,6 +37,7 @@ impl Default for Settings {
             turn: Turn::Smooth,
             vignette: false,
             haptics: true,
+            guide: true,
         }
     }
 }
@@ -43,6 +47,7 @@ static SETTINGS: Mutex<Settings> = Mutex::new(Settings {
     turn: Turn::Smooth,
     vignette: false,
     haptics: true,
+    guide: true,
 });
 
 fn lock() -> MutexGuard<'static, Settings> {
@@ -82,7 +87,7 @@ pub fn take_main_hand_flip() -> bool {
 }
 
 const FILE: &str = "horizon-vr.txt";
-const KEYS: [&str; 4] = ["vrMode", "vrTurn", "vrVignette", "vrHaptics"];
+const KEYS: [&str; 5] = ["vrMode", "vrTurn", "vrVignette", "vrHaptics", "vrGuide"];
 
 struct Lines;
 
@@ -118,6 +123,7 @@ impl Store for Lines {
             },
             "vrVignette" => s.vignette = flag(s.vignette),
             "vrHaptics" => s.haptics = flag(s.haptics),
+            "vrGuide" => s.guide = flag(s.guide),
             _ => {}
         }
     }
@@ -139,6 +145,7 @@ impl Store for Lines {
         line("vrTurn", &turn);
         line("vrVignette", text(s.vignette));
         line("vrHaptics", text(s.haptics));
+        line("vrGuide", text(s.guide));
     }
     fn is_default(&self) -> bool {
         get() == Settings::default()
@@ -152,12 +159,13 @@ struct VrPage;
 
 static PAGE: VrPage = VrPage;
 
-const ROWS: [&str; 5] = [
+const ROWS: [&str; 6] = [
     "horizon.vr.mode",
     "horizon.vr.main_hand",
     "horizon.vr.turn",
     "horizon.vr.vignette",
     "horizon.vr.haptics",
+    "horizon.vr.guide",
 ];
 
 impl Page for VrPage {
@@ -205,6 +213,10 @@ impl Page for VrPage {
                 label: ROWS[4],
                 on: s.haptics,
             },
+            Row::Toggle {
+                label: ROWS[5],
+                on: s.guide,
+            },
         ]);
     }
     fn act(&self, row: usize, act: Act) {
@@ -225,16 +237,18 @@ impl Page for VrPage {
             }),
             3 => update(|s| s.vignette = !s.vignette),
             4 => update(|s| s.haptics = !s.haptics),
+            5 => update(|s| s.guide = !s.guide),
             _ => {}
         }
     }
     fn tooltip(&self, row: usize) -> Option<Label> {
-        const TIPS: [&str; 5] = [
+        const TIPS: [&str; 6] = [
             "horizon.vr.mode.tooltip",
             "horizon.vr.main_hand.tooltip",
             "horizon.vr.turn.tooltip",
             "horizon.vr.vignette.tooltip",
             "horizon.vr.haptics.tooltip",
+            "horizon.vr.guide.tooltip",
         ];
         TIPS.get(row).map(|k| Label::Key(k))
     }

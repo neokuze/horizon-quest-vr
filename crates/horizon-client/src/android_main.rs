@@ -52,6 +52,12 @@ fn android_main(app: AndroidApp) {
             std::env::set_var("HORIZON_CACHE", internal.join("horizon-cache"));
         }
         std::env::set_var("TMPDIR", app.internal_data_path().unwrap_or(home.clone()).join("tmp"));
+        // Agent Control's endpoint: TCP on localhost, its port and token in the app's own
+        // external folder, which `adb` reads (no other app can, from Android 11) and whose port
+        // `adb forward` reaches. A Unix socket in the app's folder is out of a computer's reach.
+        if std::env::var_os("HORIZON_CONTROL").is_none() {
+            std::env::set_var("HORIZON_CONTROL", app_home.join("horizon-control.json"));
+        }
         // `spikes.txt` in the game folder (a number of milliseconds) turns on HORIZON_SPIKES:
         // frames slower than that log their timings, without a debug build.
         if let Ok(text) = std::fs::read_to_string(home.join("spikes.txt"))
@@ -61,6 +67,9 @@ fn android_main(app: AndroidApp) {
         }
     }
     let _ = std::fs::create_dir_all(app_home.join("..").join("cache"));
+    if let Some(internal) = app.internal_data_path() {
+        let _ = std::fs::create_dir_all(internal.join("tmp"));
+    }
     let _ = std::env::set_current_dir(&home);
     // The folders players drop things into, ready in the Files app's Horizon root.
     for dir in ["saves", "resourcepacks", "mods", "shaderpacks"] {
@@ -89,6 +98,12 @@ fn android_main(app: AndroidApp) {
     let _ = game::ANDROID_APP.set(app.clone());
     #[cfg(feature = "vr")]
     horizon_client_render::gfx::set_openxr_activity(Some(app.clone()));
+    // VR's settings and its pause menu page, before anything reads the hooks: Android starts
+    // here, not through `entry::main`, which registers them on the desktop.
+    #[cfg(feature = "vr")]
+    if let Err(e) = horizon_client_render::xr_settings::register() {
+        log::error!("VR: its settings came too late: {e}");
+    }
     // A panic here is already in the crash report (crash::install). Catch it so the activity is
     // still finished below: a NativeActivity whose loop died shows a dead window otherwise.
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(game::run_with)) {

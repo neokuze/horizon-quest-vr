@@ -407,10 +407,15 @@ impl Game<'_> {
             );
             self.xr_gestures();
         }
-        // VR: Y held opens the chat; its keyboard opens with it (`pad_open_keyboard`).
+        // VR: Y held opens the chat, its keyboard with it (`pad_open_keyboard`); over a menu it
+        // brings the keyboard up for the text field in focus, as a tap on it does.
         #[cfg(target_os = "android")]
-        if horizon_client_render::android_runtime::take_xr_chat() && !self.pad_in_menu() {
-            self.open_chat("", false);
+        if horizon_client_render::android_runtime::take_xr_chat() {
+            if self.pad_in_menu() {
+                self.touch_ime_summon();
+            } else {
+                self.open_chat("", false);
+            }
         }
         // VR swing (Vivecraft): a smack that reaches a block or a creature within arm's
         // length of the hand hits it, as the trigger held for a moment.
@@ -448,9 +453,20 @@ impl Game<'_> {
                     d <= block_reach * block_reach
                 })
             });
-            let creature = self
-                .pick_entity_hit_at()
-                .is_some_and(|(distance, id)| id.is_some() && distance <= creature);
+            // A creature the blade passes near (Vivecraft's weapon sweeps, it doesn't point):
+            // the nearest whose box, widened by the swing's slack, the line from the hand out
+            // to the reach goes through; the hit then goes to it (`xr_strike_target`).
+            let swept = self.xr_swept_creature(creature);
+            if let Some(center) = swept {
+                *XR_STRIKE
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    Some((center, Instant::now() + Duration::from_millis(350)));
+            }
+            let creature = swept.is_some()
+                || self
+                    .pick_entity_hit_at()
+                    .is_some_and(|(distance, id)| id.is_some() && distance <= creature);
             let reached = block || creature;
             if creature {
                 horizon_client_render::android_runtime::xr_vibrate(
@@ -1195,5 +1211,59 @@ impl Game<'_> {
                 self.pitch = pitch;
             }
         }
+    }
+}
+
+/// A VR swing reached a creature: the middle of its box, until its hit has landed.
+#[cfg(target_os = "android")]
+static XR_STRIKE: std::sync::Mutex<Option<([f64; 3], Instant)>> = std::sync::Mutex::new(None);
+
+/// Where the hand's hit goes while a VR swing's strike lasts (`Game::aim` points there).
+#[cfg(target_os = "android")]
+pub(super) fn xr_strike_target() -> Option<[f64; 3]> {
+    let strike = *XR_STRIKE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    strike
+        .filter(|(_, until)| Instant::now() < *until)
+        .map(|(at, _)| at)
+}
+
+#[cfg(target_os = "android")]
+impl Game<'_> {
+    /// The creature a VR swing's blade sweeps past within `reach` of the hand: its box's
+    /// middle. Grass and flowers don't shield it; a wall does.
+    fn xr_swept_creature(&self, reach: f64) -> Option<[f64; 3]> {
+        /// How far beside the blade's line a creature still gets hit, in blocks.
+        const SLACK: f64 = 0.35;
+        let hand = horizon_client_render::android_runtime::xr_main_hand_matrix()?;
+        let eye = self.eye_position()?;
+        let at = hand.w_axis;
+        let from = [
+            eye[0] + f64::from(at.x),
+            eye[1] + f64::from(at.y),
+            eye[2] + f64::from(at.z),
+        ];
+        let dir = (-hand.z_axis.truncate()).normalize_or_zero();
+        if dir == glam::Vec3::ZERO {
+            return None;
+        }
+        let dir = [f64::from(dir.x), f64::from(dir.y), f64::from(dir.z)];
+        let mut best: Option<(f64, [f64; 3])> = None;
+        for m in &self.mobs {
+            if m.removed || Some(m.id) == self.riding || Some(m.id) == self.remote_camera_id() {
+                continue;
+            }
+            let b = m.bounds();
+            let wide = b.inflate(horizon_core::geometry::Vec3::new(SLACK, SLACK, SLACK));
+            if let Some(t) = super::ray_box(from, dir, reach, wide)
+                && best.is_none_or(|(d, _)| t < d)
+            {
+                let c = b.center();
+                best = Some((t, [c.x, c.y, c.z]));
+            }
+        }
+        let (t, center) = best?;
+        self.xr_before_hard_block(t).then_some(center)
     }
 }

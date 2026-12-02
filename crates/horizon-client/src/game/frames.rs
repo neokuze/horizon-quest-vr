@@ -257,6 +257,9 @@ impl Game<'_> {
     }
     /// Nearer than the targeted block?
     pub(super) fn before_block(&self, distance: f64) -> bool {
+        if self.xr_hand_aim() {
+            return self.xr_before_hard_block(distance);
+        }
         self.pick_unfiltered().is_none_or(|h| {
             let eye = self.aim().map(|(eye, _)| eye).unwrap_or_default();
             (0..3)
@@ -265,6 +268,49 @@ impl Game<'_> {
                 .sqrt()
                 > distance
         })
+    }
+    /// [`Game::before_block`] for a VR controller: grass, flowers and the other blocks that
+    /// break at once and are walked through don't hide a creature from the hand (Vivecraft's
+    /// weapon passes through them), so a pig in tall grass can still be hit.
+    pub(super) fn xr_before_hard_block(&self, distance: f64) -> bool {
+        let Some((origin, dir)) = self.aim() else {
+            return true;
+        };
+        let reach = self.block_reach.max(self.entity_reach);
+        let mut from = origin;
+        for _ in 0..8 {
+            let gone: f64 = (0..3)
+                .map(|a| (from[a] - origin[a]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            let Some(hit) = self.clip_ray(from, dir, reach - gone) else {
+                return true;
+            };
+            let at: f64 = (0..3)
+                .map(|a| (hit.point[a] - origin[a]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            if at > distance {
+                return true;
+            }
+            let state = self.world.block(hit.pos[0], hit.pos[1], hit.pos[2]);
+            let f = self.res.facts().get(state);
+            let soft = f.hardness == 0.0 && !f.full_collision && f.fluid == super::Fluid::None;
+            if !soft {
+                return false;
+            }
+            // On from where the ray leaves that block's cell.
+            let leave = (0..3)
+                .filter(|&a| dir[a].abs() > 1e-9)
+                .map(|a| {
+                    let wall = f64::from(hit.pos[a]) + if dir[a] > 0.0 { 1.0 } else { 0.0 };
+                    (wall - hit.point[a]) / dir[a]
+                })
+                .fold(f64::INFINITY, f64::min)
+                .max(0.0);
+            from = std::array::from_fn(|a| hit.point[a] + dir[a] * (leave + 1e-4));
+        }
+        true
     }
     /// `ItemFrame.interact` for the frame under the crosshair, or the one a
     /// guest's interact packet named.

@@ -11465,21 +11465,6 @@ impl Renderer {
         // pass's counts come back, with the CPU's part of it: the sections the walk listed but
         // those whose solid quads the pass drew (it counts them), its draws and every call.
         let cpu = [listed - gpu_solid, section_draws, section_draw_calls];
-        #[cfg(all(target_os = "android", feature = "vr"))]
-        if self.xr_view.is_some() && self.frame_serial % 180 < 2 {
-            let v = views.primary();
-            log::info!(
-                "Horizon OpenXR eye: listed {listed}, draws {section_draws}, calls {section_draw_calls}, gpu {gpu_frame}, fog {:?} distance {} underwater {} env {:?}, camera {:?}, eye {:?}, view {:?}, proj {:?}",
-                frame.fog.map(|f| [f.environmental_start, f.environmental_end, f.render_distance_start, f.render_distance_end, f.color[3]]),
-                frame.distance,
-                frame.underwater,
-                frame.environment_fog,
-                frame.camera,
-                eye,
-                v.view.to_cols_array(),
-                v.projection.to_cols_array(),
-            );
-        }
         if gpu_frame && let Some(gpu) = &mut self.gpu_culling {
             gpu.dispatch(&mut encoder, self.own_timing.as_mut());
         } else {

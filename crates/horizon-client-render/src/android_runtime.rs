@@ -435,7 +435,9 @@ pub fn xr_gestures() -> Option<XrGestures> {
         let (ahead, aside) = (at.dot(forward), at.dot(right));
         out.mouth[i] =
             (-0.02..0.2).contains(&ahead) && (-0.25..-0.03).contains(&y) && aside.abs() < 0.12;
-        out.backpack[i] = ahead < -0.05 && (-0.3..0.35).contains(&y);
+        // Over the shoulder: behind the head and above the shoulders (some 20 cm under the
+        // eyes), not merely beside the ear.
+        out.backpack[i] = ahead < -0.12 && (-0.15..0.35).contains(&y);
     }
     Some(out)
 }

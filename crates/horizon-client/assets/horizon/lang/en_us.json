@@ -1243,5 +1243,7 @@
   "horizon.vr.vignette": "Comfort Vignette",
   "horizon.vr.vignette.tooltip": "Darkens the edges of the view while you move or turn with the stick, to ease motion sickness.",
   "horizon.vr.haptics": "Vibration",
-  "horizon.vr.haptics.tooltip": "The controllers vibrate when you hit, mine and take damage."
+  "horizon.vr.haptics.tooltip": "The controllers vibrate when you hit, mine and take damage.",
+  "horizon.vr.guide": "Guide Selector",
+  "horizon.vr.guide.tooltip": "A bright line on a dark rim around the block you aim at, seen by day and by night, and a gold box around the creature you aim at."
 }

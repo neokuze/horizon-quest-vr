@@ -1162,6 +1162,13 @@ impl Game<'_> {
         self.touch_ime();
     }
 
+    /// VR's Y held over a menu: the keyboard for the text field in focus, as a tap on it.
+    #[cfg(target_os = "android")]
+    pub(super) fn touch_ime_summon(&mut self) {
+        self.touch.ime_retap = true;
+        self.touch.ime_tap_field = true;
+    }
+
     #[cfg(target_os = "android")]
     fn touch_ime(&mut self) {
         use super::android_ime::{self, ImeInput};

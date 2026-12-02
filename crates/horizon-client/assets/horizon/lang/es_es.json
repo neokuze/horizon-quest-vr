@@ -1061,5 +1061,7 @@
   "horizon.vr.vignette": "Viñeta de confort",
   "horizon.vr.vignette.tooltip": "Oscurece los bordes de la vista mientras te mueves o giras con la palanca, para marear menos.",
   "horizon.vr.haptics": "Vibración",
-  "horizon.vr.haptics.tooltip": "Los mandos vibran al golpear, al minar y al recibir daño."
+  "horizon.vr.haptics.tooltip": "Los mandos vibran al golpear, al minar y al recibir daño.",
+  "horizon.vr.guide": "Selector guía",
+  "horizon.vr.guide.tooltip": "Una línea clara con borde oscuro alrededor del bloque al que apuntas, visible de día y de noche, y una caja dorada alrededor de la criatura a la que apuntas."
 }

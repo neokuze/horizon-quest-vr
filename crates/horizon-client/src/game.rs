@@ -3290,6 +3290,9 @@ fn facing_offset(facing: &str) -> [i32; 3] {
     }
 }
 /// How far along `dir` (within `reach`) a ray from `eye` enters `b`.
+/// How much larger creatures are to a VR controller's laser, in blocks on each side.
+const XR_AIM_ASSIST: f64 = 0.12;
+
 fn ray_box(eye: [f64; 3], dir: [f64; 3], reach: f64, b: Aabb) -> Option<f64> {
     let (min, max) = (b.min_position(), b.max_position());
     let (lo, hi) = ([min.x, min.y, min.z], [max.x, max.y, max.z]);
@@ -3397,12 +3400,19 @@ impl Game<'_> {
         if let Some(hand) = horizon_client_render::android_runtime::xr_main_hand_matrix() {
             let eye = self.eye_position()?;
             let at = hand.w_axis;
+            let from =
+                [eye[0] + f64::from(at.x), eye[1] + f64::from(at.y), eye[2] + f64::from(at.z)];
+            // A swing that reached a creature (`pad::xr_strike_target`): its hit goes to it.
+            if let Some(target) = pad::xr_strike_target() {
+                let to: [f64; 3] = std::array::from_fn(|i| target[i] - from[i]);
+                let length = to.iter().map(|v| v * v).sum::<f64>().sqrt();
+                if length > 1e-6 {
+                    return Some((from, to.map(|v| v / length)));
+                }
+            }
             let dir = (-hand.z_axis.truncate()).normalize_or_zero();
             if dir != glam::Vec3::ZERO {
-                return Some((
-                    [eye[0] + f64::from(at.x), eye[1] + f64::from(at.y), eye[2] + f64::from(at.z)],
-                    [f64::from(dir.x), f64::from(dir.y), f64::from(dir.z)],
-                ));
+                return Some((from, [f64::from(dir.x), f64::from(dir.y), f64::from(dir.z)]));
             }
         }
         // Touch aiming (Android): the ray through the touched point, not the screen's centre.
@@ -3410,6 +3420,44 @@ impl Game<'_> {
             return Some((self.eye_position()?, dir));
         }
         Some((self.eye_position()?, pick_view_vector(self.yaw, self.pitch)))
+    }
+    /// Targeting follows a VR controller (QuestCraft mode), not the eyes.
+    pub(super) fn xr_hand_aim(&self) -> bool {
+        #[cfg(target_os = "android")]
+        if self.camera_entity().is_none() {
+            return horizon_client_render::android_runtime::xr_main_hand_matrix().is_some();
+        }
+        false
+    }
+    /// VR's guide selector (the VR page's Selector) is on, in VR.
+    pub(super) fn xr_guide(&self) -> bool {
+        #[cfg(target_os = "android")]
+        if horizon_client_render::android_runtime::xr_active() {
+            return horizon_client_render::xr_settings::get().guide;
+        }
+        false
+    }
+    /// The edges of the creature the crosshair targets before any block, a hair outside its
+    /// box: what VR's guide selector outlines.
+    fn xr_target_box(&self) -> Option<Vec<[f64; 6]>> {
+        let (i, distance, _) = self.mob_hit()?;
+        if !self.before_block(distance) {
+            return None;
+        }
+        let b = self.mobs[i].bounds().inflate(Vec3::new(0.02, 0.02, 0.02));
+        let (lo, hi) = (b.min_position(), b.max_position());
+        let (lo, hi) = ([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]);
+        Some(
+            horizon_client::blocks::cube_edges()
+                .iter()
+                .map(|e| {
+                    std::array::from_fn(|i| {
+                        let k = i % 3;
+                        lo[k] + e[i] * (hi[k] - lo[k])
+                    })
+                })
+                .collect(),
+        )
     }
     /// `Player.blockInteractionRange`: the block pick's and mining's reach.
     fn reach(&self) -> f64 {
@@ -7382,7 +7430,13 @@ impl Game<'_> {
             if m.removed || Some(m.id) == self.riding || Some(m.id) == self.remote_camera_id() {
                 continue;
             }
-            if let Some(t) = ray_box(eye, dir, reach, m.bounds())
+            // VR's hands shake: creatures are a little larger to the laser (aim assist).
+            let bounds = if self.xr_hand_aim() {
+                m.bounds().inflate(Vec3::new(XR_AIM_ASSIST, XR_AIM_ASSIST, XR_AIM_ASSIST))
+            } else {
+                m.bounds()
+            };
+            if let Some(t) = ray_box(eye, dir, reach, bounds)
                 && best.is_none_or(|b| t < b.1)
             {
                 let point = Vec3::new(
@@ -9416,6 +9470,17 @@ impl Game<'_> {
         } else {
             Vec::new()
         };
+        // VR's guide selector: the creature the hand points at gets its box outlined.
+        let xr_guide = self.xr_guide();
+        let (outline, xr_on_creature) = match (xr_guide, outline.is_empty()) {
+            (true, true) if !self.ui.hide_gui && !self.shows_panorama() => {
+                match self.xr_target_box() {
+                    Some(b) => (b, true),
+                    None => (outline, false),
+                }
+            }
+            _ => (outline, false),
+        };
         pr.lap("pr_outline");
         let title = self.shows_panorama();
         let (yaw, pitch) = if title {
@@ -9719,8 +9784,17 @@ impl Game<'_> {
             dark_disc: self.dark_disc(camera),
             outline,
             outline_after_terrain,
-            outline_high_contrast: self.settings.file.bool("highContrastBlockOutline"),
-            pvp: self.pvp_render_frame(),
+            outline_high_contrast: self.settings.file.bool("highContrastBlockOutline") || xr_guide,
+            pvp: {
+                let mut pvp = self.pvp_render_frame();
+                if xr_guide {
+                    // A dark rim under a bright line: seen on snow at noon and in a cave at
+                    // night. White on blocks, gold on a creature.
+                    let colour = if xr_on_creature { 0xFFFF_C83C } else { 0xE6FF_FFFF };
+                    pvp.outline = Some((colour, pvp.outline.map_or(1.0, |o| o.1)));
+                }
+                pvp
+            },
             debug_lines: &debug_lines,
             debug_lines_on_top: &debug_lines_on_top,
             debug_crosshair: &debug_crosshair,

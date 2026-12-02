@@ -172,6 +172,23 @@ extern "system" fn Java_dev_horizonlab_horizon_HorizonActivity_nativeImeInset(
     IME_INSET.store(px.max(0), std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The soft keyboard is on screen (`nativeImeShown`).
+static IME_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_horizonlab_horizon_HorizonActivity_nativeImeShown(
+    _env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+    shown: jni::sys::jboolean,
+) {
+    IME_SHOWN.store(shown != 0, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The soft keyboard is on screen, an overlay one too (Meta's in VR, which has no height).
+pub(super) fn ime_shown() -> bool {
+    IME_SHOWN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The soft keyboard's height in window pixels, 0 when hidden.
 pub(super) fn ime_inset() -> f32 {
     IME_INSET.load(std::sync::atomic::Ordering::Relaxed) as f32

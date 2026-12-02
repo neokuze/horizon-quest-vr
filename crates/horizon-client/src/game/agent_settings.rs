@@ -50,6 +50,13 @@ impl Game<'_> {
         match control::Server::start(&path) {
             Ok(server) => {
                 log::info!("Horizon: control socket {}", server.path().display());
+                // Android: the endpoint file is the app's alone, so the line goes to the log,
+                // which only the app itself, the system and `adb` read: what `adb forward`
+                // and a computer's horizon-ctl need.
+                #[cfg(target_os = "android")]
+                if let Ok(endpoint) = std::fs::read_to_string(server.path()) {
+                    log::info!("Horizon: control endpoint {}", endpoint.trim());
+                }
                 self.control = Some(server);
             }
             Err(e) => log::warn!("Horizon: control socket {}: {e}", path.display()),
