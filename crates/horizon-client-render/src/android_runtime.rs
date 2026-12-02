@@ -404,6 +404,18 @@ pub fn take_xr_pointer() -> XrPointer {
 pub fn xr_pad() -> PadState {
     let mut pad = *lock(&XR_PAD);
     let now = std::time::Instant::now();
+    // A bow in the main hand: use (the other hand's trigger) draws only once that hand has
+    // nocked, its trigger pulled at the string, near the bow; it stays drawn while held.
+    if XR_BOW.load(Ordering::Relaxed) {
+        if pad.triggers[0] <= 0.3 {
+            XR_NOCKED.store(false, Ordering::Relaxed);
+        } else if !XR_NOCKED.load(Ordering::Relaxed) && xr_hands_close(NOCK_REACH) {
+            XR_NOCKED.store(true, Ordering::Relaxed);
+        }
+        if !XR_NOCKED.load(Ordering::Relaxed) {
+            pad.triggers[0] = 0.0;
+        }
+    }
     if lock(&XR_SWING).attack_until.is_some_and(|t| now < t) {
         pad.triggers[1] = 1.0;
     }
@@ -415,6 +427,40 @@ pub fn xr_pad() -> PadState {
         pad.set(crate::gamepad::Button::North, true);
     }
     pad
+}
+
+/// The main hand holds a bow (QuestCraft mode): drawing it takes nocking.
+static XR_BOW: AtomicBool = AtomicBool::new(false);
+/// The other hand nocked an arrow and keeps its trigger pulled.
+static XR_NOCKED: AtomicBool = AtomicBool::new(false);
+/// How near the bow hand the string hand must be to nock, in metres.
+const NOCK_REACH: f32 = 0.25;
+
+/// The game says, every frame, whether the main hand holds a bow in QuestCraft mode.
+pub fn xr_bow_held(held: bool) {
+    XR_BOW.store(held, Ordering::Relaxed);
+    if !held {
+        XR_NOCKED.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Both hands track and are within `reach` metres of each other.
+fn xr_hands_close(reach: f32) -> bool {
+    match *lock(&XR_HANDS) {
+        [Some([ax, ay, az, ..]), Some([bx, by, bz, ..])] => {
+            glam::Vec3::new(ax, ay, az).distance(glam::Vec3::new(bx, by, bz)) < reach
+        }
+        _ => false,
+    }
+}
+
+/// Where the main hand's controller points, in the headset's space (as the hands'
+/// positions): a crossbow's aim.
+pub fn xr_main_forward() -> Option<glam::Vec3> {
+    let main = usize::from(!crate::xr_settings::main_hand_left());
+    let [.., x, y, z, w] = lock(&XR_HANDS)[main]?;
+    let forward = glam::Quat::from_xyzw(x, y, z, w) * glam::Vec3::NEG_Z;
+    (forward.length_squared() > 1e-6).then_some(forward)
 }
 
 /// What the gestures press, until when.
