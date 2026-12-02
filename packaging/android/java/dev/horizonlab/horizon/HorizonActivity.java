@@ -44,6 +44,8 @@ public class HorizonActivity extends NativeActivity {
     static native void nativeImeInset(int px);
     /** The soft keyboard is on screen (an overlay one in VR has no height). */
     static native void nativeImeShown(boolean shown);
+    /** Testing over adb: stand-in VR controllers ("x,y,z,qx,qy,qz,qw" each), for ms. */
+    static native void nativeXrTest(String left, String right, float useTrigger, float attackTrigger, int ms);
 
     private TextSink sink;
 
@@ -307,12 +309,26 @@ public class HorizonActivity extends NativeActivity {
     /**
      * Testing over adb: {@code am broadcast -a dev.horizonlab.horizon.IME_TEXT --es text "abc"}
      * (or {@code --ei key 1} for backspace, 2 for enter) hands the game what the soft keyboard
-     * would. Only senders holding DUMP (adb's shell, the system) reach it; other apps can't.
+     * would; {@code -a dev.horizonlab.horizon.XR_TEST --es left/right "x,y,z,qx,qy,qz,qw"
+     * --ef use 1 --ef attack 0 --ei ms 1500} stands in for the VR controllers. Only senders
+     * holding DUMP (adb's shell, the system) reach it; other apps can't.
      */
     private void listenForTestInput() {
         android.content.BroadcastReceiver receiver = new android.content.BroadcastReceiver() {
             @Override
             public void onReceive(Context c, android.content.Intent i) {
+                if ("dev.horizonlab.horizon.XR_TEST".equals(i.getAction())) {
+                    String left = i.getStringExtra("left");
+                    String right = i.getStringExtra("right");
+                    try {
+                        nativeXrTest(left == null ? "" : left, right == null ? "" : right,
+                                i.getFloatExtra("use", 0f), i.getFloatExtra("attack", 0f),
+                                i.getIntExtra("ms", 1000));
+                    } catch (UnsatisfiedLinkError e) {
+                        // A library without the VR test hook.
+                    }
+                    return;
+                }
                 String text = i.getStringExtra("text");
                 if (text != null) {
                     nativeText(text);
@@ -324,6 +340,7 @@ public class HorizonActivity extends NativeActivity {
             }
         };
         android.content.IntentFilter filter = new android.content.IntentFilter("dev.horizonlab.horizon.IME_TEXT");
+        filter.addAction("dev.horizonlab.horizon.XR_TEST");
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             registerReceiver(receiver, filter, android.Manifest.permission.DUMP, null, Context.RECEIVER_EXPORTED);
         } else {

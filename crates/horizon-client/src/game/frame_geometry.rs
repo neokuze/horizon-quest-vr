@@ -231,12 +231,6 @@ impl Game<'_> {
         #[cfg(not(target_os = "android"))]
         let vr_hands: [Option<glam::Mat4>; 2] = [None; 2];
         let vr_arms = vr_hands.iter().any(Option::is_some);
-        // VR: a bow in the main hand is held in the other one, whose controller the main hand
-        // draws from (as an archer does, and Vivecraft); the hands' places swap.
-        let vr_bow_swap = vr_arms
-            && items[0]
-                .as_ref()
-                .is_some_and(|s| &*s.item == "minecraft:bow");
         // Combat feel Legacy: a sword is held up while use is held, as 1.8.9's block looked.
         // Only the picture changes: the clicks and what they send stay 26.3's.
         let legacy_block = self.pvp_legacy_look()
@@ -301,7 +295,7 @@ impl Game<'_> {
                 to_world * native_hooks::hand_pose_matrix(pose)
             };
             // The main hand on its arm, the off hand on the other one.
-            let left = (self.settings.main_hand_left != (hand == Hand::Off)) != vr_bow_swap;
+            let left = self.settings.main_hand_left != (hand == Hand::Off);
             // VR: vanilla's view-space hand moved so the hand's end is at the controller
             // (vanilla holds it about 0.56 aside, 0.52 down and 0.72 ahead; the arm reaches
             // another 0.3 or so past where it starts).

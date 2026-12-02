@@ -1183,6 +1183,7 @@ impl Game<'_> {
         if self.screen != Screen::Playing {
             IN_BACKPACK.store(g.backpack[main], Ordering::Relaxed);
             xr::xr_bow_held(false);
+            xr::xr_crossbow_held(false);
             return;
         }
         let off = 1 - main;
@@ -1201,16 +1202,16 @@ impl Game<'_> {
         } else if !backpack {
             IN_BACKPACK.store(false, Ordering::Relaxed);
         }
-        self.xr_ranged(main);
+        self.xr_ranged();
     }
 
-    /// The bow and the crossbow aimed with the hands (QuestCraft mode). The bow, held in the
-    /// other hand: the main hand nocks at it (its trigger pulled near the bow, `xr_bow_held`),
-    /// draws back and lets go; the arrow flies from the string hand through the bow hand. The crossbow,
-    /// loaded: it shoots where the hand points, as a gun. Both turn the player that way, so a
-    /// server shoots the same way. The controllers buzz as the string draws and kick on the
-    /// shot.
-    fn xr_ranged(&mut self, main: usize) {
+    /// The bow and the crossbow aimed with the hands (QuestCraft mode). Both shoot where the
+    /// main hand's controller points, the arm aiming as at a target. The bow: the other hand
+    /// nocks at it (its trigger pulled near the bow, `xr_bow_held`), draws back and lets go.
+    /// The crossbow is a gun: its hand's trigger loads it (held) and shoots it. The player
+    /// turns that way while aiming (`xr_aim_weapon`), so a server shoots the same way. The
+    /// controllers buzz as the string draws and kick on the shot.
+    fn xr_ranged(&mut self) {
         use horizon_client_render::android_runtime as xr;
         use std::sync::Mutex;
         /// The last draw buzz, and whether the bow was drawn or a crossbow loaded last frame.
@@ -1219,47 +1220,42 @@ impl Game<'_> {
         let held = self.held().map(|s| s.item.to_string());
         let bow = questcraft && held.as_deref() == Some("minecraft:bow");
         xr::xr_bow_held(bow);
+        xr::xr_crossbow_held(questcraft && held.as_deref() == Some("minecraft:crossbow"));
         let mut state = STATE
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let drawing = bow && self.using.is_some();
-        if drawing && let [Some(a), Some(b)] = xr::xr_hand_positions() {
-            // The bow in the other hand, the string in the main one.
-            let (bow_at, string) = if main == 1 { (a, b) } else { (b, a) };
-            let pull = bow_at.distance(string);
-            if pull > 0.1
-                && let Some((yaw, pitch)) = xr::xr_look_along(bow_at - string)
-            {
-                self.yaw = yaw;
-                self.pitch = pitch;
-            }
-            // Tighter as the string comes back (a full draw is about an arm's 60 cm).
-            if state
-                .0
-                .is_none_or(|t| t.elapsed() >= Duration::from_millis(120))
-            {
-                state.0 = Some(Instant::now());
-                let tension = (pull / 0.6).clamp(0.0, 1.0);
-                xr::xr_vibrate(xr::XrHand::Main, 0.08 + 0.4 * tension, 0.02);
-            }
-        }
-        if state.1 && !drawing {
-            xr::xr_vibrate(xr::XrHand::Off, 0.7, 0.06);
-        }
-        state.1 = drawing;
         let loaded = questcraft
             && held.as_deref() == Some("minecraft:crossbow")
             && self
                 .held()
                 .and_then(|s| s.data())
                 .is_some_and(|d| !d.charged.is_empty());
-        if loaded
+        if (drawing || loaded)
             && let Some(forward) = xr::xr_main_forward()
-            && let Some((yaw, pitch)) = xr::xr_look_along(forward)
         {
-            self.yaw = yaw;
-            self.pitch = pitch;
+            xr::xr_aim_weapon(forward);
+            if let Some((yaw, pitch)) = xr::xr_look_along(forward) {
+                self.yaw = yaw;
+                self.pitch = pitch;
+            }
         }
+        if drawing && let [Some(a), Some(b)] = xr::xr_hand_positions() {
+            // Tighter as the string hand comes back from the bow (a full draw is about 60 cm).
+            let pull = a.distance(b);
+            if state
+                .0
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(120))
+            {
+                state.0 = Some(Instant::now());
+                let tension = (pull / 0.6).clamp(0.0, 1.0);
+                xr::xr_vibrate(xr::XrHand::Off, 0.08 + 0.4 * tension, 0.02);
+            }
+        }
+        if state.1 && !drawing {
+            xr::xr_vibrate(xr::XrHand::Main, 0.7, 0.06);
+        }
+        state.1 = drawing;
         if state.2 && !loaded && held.as_deref() == Some("minecraft:crossbow") {
             xr::xr_vibrate(xr::XrHand::Main, 0.9, 0.08);
         }

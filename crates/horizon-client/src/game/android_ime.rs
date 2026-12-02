@@ -172,6 +172,31 @@ extern "system" fn Java_dev_horizonlab_horizon_HorizonActivity_nativeImeInset(
     IME_INSET.store(px.max(0), std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Testing over adb: stand-in VR controllers (`HorizonActivity`'s XR_TEST broadcast). Each
+/// hand is "x,y,z,qx,qy,qz,qw" (empty: not tracked); the triggers are use's then attack's.
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_horizonlab_horizon_HorizonActivity_nativeXrTest(
+    mut env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+    left: jni::objects::JString,
+    right: jni::objects::JString,
+    use_trigger: jni::sys::jfloat,
+    attack_trigger: jni::sys::jfloat,
+    ms: jni::sys::jint,
+) {
+    let mut hand = |s: &jni::objects::JString| -> Option<[f32; 7]> {
+        let text: String = env.get_string(s).ok()?.into();
+        let v: Vec<f32> = text.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+        <[f32; 7]>::try_from(v).ok()
+    };
+    let hands = [hand(&left), hand(&right)];
+    horizon_client_render::android_runtime::set_xr_test(
+        hands,
+        [use_trigger, attack_trigger],
+        u64::try_from(ms).unwrap_or(0),
+    );
+}
+
 /// The soft keyboard is on screen (`nativeImeShown`).
 static IME_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 

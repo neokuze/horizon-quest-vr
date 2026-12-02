@@ -185,9 +185,35 @@ pub fn xr_look(yaw: f32, _pitch: f32) -> Option<(f32, f32)> {
         .map_or(0.0, |last| (yaw - last + 180.0).rem_euclid(360.0) - 180.0);
     let body = look.body.get_or_insert(yaw - head_yaw);
     *body += turned;
-    let yaw = *body + head_yaw;
+    // A bow or crossbow aimed with the hand turns the player its way (`xr_aim_weapon`), a
+    // moment past the shot too: the shot, whenever in the frame it comes, flies that way.
+    let weapon = lock(&XR_WEAPON_AIM)
+        .filter(|(_, until)| std::time::Instant::now() < *until)
+        .map(|(dir, _)| dir);
+    let (yaw, pitch) = match weapon {
+        Some(dir) => (
+            *body + dir.x.atan2(-dir.z).to_degrees(),
+            -dir.y.clamp(-1.0, 1.0).asin().to_degrees(),
+        ),
+        None => (*body + head_yaw, head_pitch),
+    };
     look.last = Some(yaw);
-    Some((yaw, head_pitch.clamp(-90.0, 90.0)))
+    Some((yaw, pitch.clamp(-90.0, 90.0)))
+}
+
+/// Where a bow or crossbow points (the tracking space, as the hands' positions), until when.
+static XR_WEAPON_AIM: Mutex<Option<(glam::Vec3, std::time::Instant)>> = Mutex::new(None);
+
+/// The game aims a bow or crossbow along `dir` this frame: the player turns that way (in
+/// [`xr_look`]) until a quarter second after the last call.
+pub fn xr_aim_weapon(dir: glam::Vec3) {
+    let dir = dir.normalize_or_zero();
+    if dir != glam::Vec3::ZERO {
+        *lock(&XR_WEAPON_AIM) = Some((
+            dir,
+            std::time::Instant::now() + std::time::Duration::from_millis(250),
+        ));
+    }
 }
 
 static XR_ROOM: LazyLock<Mutex<[f64; 2]>> = LazyLock::new(Mutex::default);
@@ -210,7 +236,46 @@ static XR_HANDS: LazyLock<Mutex<[Option<[f32; 7]>; 2]>> = LazyLock::new(Mutex::d
 /// Each controller's aim this frame (left, right): position (metres, from the head's
 /// centre) then orientation (x, y, z, w), in the headset's space.
 pub fn set_xr_hands(hands: [Option<[f32; 7]>; 2]) {
+    let test = xr_test();
+    // A test with no tracked head (nobody wears the headset) stands in a head looking ahead
+    // for as long as it lasts.
+    static TEST_HEAD: AtomicBool = AtomicBool::new(false);
+    {
+        let mut look = lock(&XR_LOOK);
+        if test.is_some() && look.head.is_none() {
+            look.head = Some([0.0, 0.0]);
+            TEST_HEAD.store(true, Ordering::Relaxed);
+        } else if test.is_none() && TEST_HEAD.swap(false, Ordering::Relaxed) {
+            look.head = None;
+        }
+    }
+    let hands = test.map_or(hands, |t| t.hands);
     *lock(&XR_HANDS) = hands;
+}
+
+/// Testing over adb (`HorizonActivity`'s XR_TEST broadcast): controllers that stand in for
+/// the real ones, where they are and how far their triggers are pulled, until when.
+#[derive(Clone, Copy)]
+struct XrTest {
+    hands: [Option<[f32; 7]>; 2],
+    triggers: [f32; 2],
+    until: std::time::Instant,
+}
+
+static XR_TEST: Mutex<Option<XrTest>> = Mutex::new(None);
+
+/// Stand-in controllers for `ms` milliseconds (left, right: position from the head's centre
+/// then orientation x, y, z, w, as [`set_xr_hands`] takes them; triggers left, right).
+pub fn set_xr_test(hands: [Option<[f32; 7]>; 2], triggers: [f32; 2], ms: u64) {
+    *lock(&XR_TEST) = Some(XrTest {
+        hands,
+        triggers,
+        until: std::time::Instant::now() + std::time::Duration::from_millis(ms),
+    });
+}
+
+fn xr_test() -> Option<XrTest> {
+    lock(&XR_TEST).filter(|t| std::time::Instant::now() < t.until)
 }
 
 /// QuestCraft mode: where each controller is (left, right) as camera-relative world
@@ -404,19 +469,24 @@ pub fn take_xr_pointer() -> XrPointer {
 pub fn xr_pad() -> PadState {
     let mut pad = *lock(&XR_PAD);
     let now = std::time::Instant::now();
-    // A bow in the main hand is held in the other one: the main hand's trigger, pulled at the
-    // bow, nocks and draws (use) for as long as it stays pulled; with a bow it never attacks.
+    // A bow in the main hand: the other hand's trigger (use), pulled at the bow, nocks and
+    // draws for as long as it stays pulled; pulled away from the bow it does nothing. The
+    // main trigger doesn't attack with a bow (it would break the grass aimed at).
     if XR_BOW.load(Ordering::Relaxed) {
-        if pad.triggers[1] <= 0.3 {
+        if pad.triggers[0] <= 0.3 {
             XR_NOCKED.store(false, Ordering::Relaxed);
         } else if !XR_NOCKED.load(Ordering::Relaxed) && xr_hands_close(NOCK_REACH) {
             XR_NOCKED.store(true, Ordering::Relaxed);
         }
-        pad.triggers[0] = if XR_NOCKED.load(Ordering::Relaxed) {
-            1.0
-        } else {
-            0.0
-        };
+        if !XR_NOCKED.load(Ordering::Relaxed) {
+            pad.triggers[0] = 0.0;
+        }
+        pad.triggers[1] = 0.0;
+    }
+    // A crossbow in the main hand is a gun: its own trigger loads (held) and shoots (use);
+    // with it, the trigger doesn't attack. The other hand's trigger still works too.
+    if XR_CROSSBOW.load(Ordering::Relaxed) {
+        pad.triggers[0] = pad.triggers[0].max(pad.triggers[1]);
         pad.triggers[1] = 0.0;
     }
     if lock(&XR_SWING).attack_until.is_some_and(|t| now < t) {
@@ -439,6 +509,14 @@ static XR_NOCKED: AtomicBool = AtomicBool::new(false);
 /// How near the bow hand the string hand must be to nock, in metres (the controllers' middles:
 /// a hand at the bow's grip is some 10 to 20 cm from it).
 const NOCK_REACH: f32 = 0.35;
+
+/// The main hand holds a crossbow (QuestCraft mode): its trigger loads and shoots.
+static XR_CROSSBOW: AtomicBool = AtomicBool::new(false);
+
+/// The game says, every frame, whether the main hand holds a crossbow in QuestCraft mode.
+pub fn xr_crossbow_held(held: bool) {
+    XR_CROSSBOW.store(held, Ordering::Relaxed);
+}
 
 /// The game says, every frame, whether the main hand holds a bow in QuestCraft mode.
 pub fn xr_bow_held(held: bool) {
@@ -541,7 +619,12 @@ pub fn xr_look_along(dir: glam::Vec3) -> Option<(f32, f32)> {
 
 /// The VR headset's controllers (OpenXR) as a pad, set once per frame by the renderer. Using
 /// them makes the controller the input in charge, as a connected pad does.
-pub fn set_xr_pad(state: PadState) {
+pub fn set_xr_pad(mut state: PadState) {
+    if let Some(test) = xr_test() {
+        // The glue swaps the triggers for a left main hand; a test gives them as the main
+        // hand's last, the same as the glue hands them on.
+        state.triggers = test.triggers;
+    }
     let used = state.buttons != 0
         || state.triggers.iter().any(|t| *t > 0.3)
         || state.left.iter().chain(&state.right).any(|v| v.abs() > 0.3);
