@@ -3389,6 +3389,19 @@ impl Game<'_> {
             let eye = [x, y + f64::from(e.eye_height), z];
             return Some((eye, pick_view_vector(e.y_rot, e.x_rot)));
         }
+        // VR's QuestCraft mode (Vivecraft): from the right hand along the controller.
+        #[cfg(target_os = "android")]
+        if let Some(hand) = horizon_client_render::android_runtime::xr_hand_matrices()[1] {
+            let eye = self.eye_position()?;
+            let at = hand.w_axis;
+            let dir = (-hand.z_axis.truncate()).normalize_or_zero();
+            if dir != glam::Vec3::ZERO {
+                return Some((
+                    [eye[0] + f64::from(at.x), eye[1] + f64::from(at.y), eye[2] + f64::from(at.z)],
+                    [f64::from(dir.x), f64::from(dir.y), f64::from(dir.z)],
+                ));
+            }
+        }
         // Touch aiming (Android): the ray through the touched point, not the screen's centre.
         if let Some(dir) = self.touch_aim_dir() {
             return Some((self.eye_position()?, dir));

@@ -411,6 +411,23 @@ impl Game<'_> {
     /// ground state (`Entity.setOnGroundWithMovement`). A lid lifting the body
     /// off the ground leaves it airborne, and the next tick's gravity lands it
     /// on the lid instead of a stale ground flag holding it in place.
+    /// VR room-scale: the player steps as the head walks across the room (`Entity.move`,
+    /// collisions and all).
+    /// Like Vivecraft, only while standing on the ground and not sneaking (no stepping off
+    /// edges or walking up blocks in mid-jump); returns false when it waits. A move's end
+    /// writes the ground flag (vertical collision going down): a touch downward keeps it.
+    pub(super) fn vr_room_move(&mut self, dx: f64, dz: f64) -> bool {
+        let standing = self
+            .player
+            .as_ref()
+            .is_some_and(|p| p.ground.on_ground && !p.shift_key_down && !p.sprinting);
+        if !standing {
+            return false;
+        }
+        self.shulker_push_player(Vec3::new(dx, -0.01, dz));
+        true
+    }
+
     fn shulker_push_player(&mut self, movement: Vec3) {
         let entities = self.player_entity_collisions();
         if let Some(player) = self.player.as_mut() {

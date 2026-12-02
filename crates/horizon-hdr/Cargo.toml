@@ -19,5 +19,15 @@ wayland-backend = { version = "0.3.10", default-features = false, features = ["c
 wayland-client = { version = "0.31.10", default-features = false }
 wayland-protocols = { version = "0.32.8", default-features = false, features = ["client", "staging"] }
 
+[target.'cfg(target_os = "android")'.dependencies]
+android_system_properties = { version = "0.1", optional = true }
+log = { version = "0.4", optional = true }
+openxr = { version = "0.22", default-features = false, features = ["loaded"], optional = true }
+
+winit = { version = "0.30.13", features = ["android-native-activity"], optional = true }
+
+[features]
+openxr = ["ash/loaded", "dep:android_system_properties", "dep:log", "dep:openxr", "dep:winit"]
+
 [lints]
 workspace = true

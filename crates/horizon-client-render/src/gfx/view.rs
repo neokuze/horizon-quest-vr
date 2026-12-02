@@ -34,6 +34,37 @@ impl View {
         }
     }
 
+    /// Compose the inverse tracked pose with the player's camera. OpenXR and
+    /// the camera both use +Y up and -Z forward in view space.
+    #[cfg(any(test, all(target_os = "android", feature = "vr")))]
+    pub(super) fn tracked(
+        [yaw, pitch]: [f32; 2],
+        position: glam::Vec3,
+        orientation: glam::Quat,
+        [left, right, down, up]: [f32; 4],
+        aspect: f32,
+        far: f32,
+    ) -> Self {
+        use glam::Vec4;
+        let [l, r, b, t] = [left, right, down, up].map(f32::tan);
+        let near = super::NEAR_PLANE;
+        let depth = near / (far - near);
+        let projection = Mat4::from_cols(
+            Vec4::new(2.0 / (r - l), 0.0, 0.0, 0.0),
+            Vec4::new(0.0, 2.0 / (t - b), 0.0, 0.0),
+            Vec4::new((r + l) / (r - l), (t + b) / (t - b), depth, -1.0),
+            Vec4::new(0.0, 0.0, depth * far, 0.0),
+        );
+        let eye_from_tracking = Mat4::from_rotation_translation(orientation, position).inverse();
+        let view = eye_from_tracking * crate::camera::view_matrix(yaw, pitch);
+        Self {
+            view,
+            projection,
+            aspect,
+            tan_half_fov: (t - b) * 0.5,
+        }
+    }
+
     /// Clip space from the camera-relative world, with `pose` (view bobbing,
     /// nausea spin) between the lens and the rotation.
     pub fn view_proj(&self, pose: Mat4) -> Mat4 {
@@ -77,6 +108,59 @@ impl ViewSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glam::{Quat, Vec3};
+
+    #[test]
+    fn tracked_eyes_have_opposite_parallax_from_the_players_camera() {
+        let fov = [-0.75, 0.75, -0.75, 0.75];
+        let point = Vec3::new(0.0, 0.0, 2.0);
+        let left = View::tracked(
+            [0.0, 0.0],
+            Vec3::X * -0.032,
+            Quat::IDENTITY,
+            fov,
+            1.0,
+            512.0,
+        );
+        let right = View::tracked([0.0, 0.0], Vec3::X * 0.032, Quat::IDENTITY, fov, 1.0, 512.0);
+        assert!(left.view_proj(Mat4::IDENTITY).project_point3(point).x > 0.0);
+        assert!(right.view_proj(Mat4::IDENTITY).project_point3(point).x < 0.0);
+
+        let turned = View::tracked(
+            [0.0, 0.0],
+            Vec3::ZERO,
+            Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            fov,
+            1.0,
+            512.0,
+        );
+        let ahead = turned.view.transform_point3(Vec3::X * 2.0);
+        assert!((ahead - Vec3::NEG_Z * 2.0).length() < 1e-5);
+    }
+
+    #[test]
+    fn tracked_lens_maps_asymmetric_edges_and_reverses_depth() {
+        let fov = [-0.83_f32, 0.62, -0.55, 0.78];
+        let view = View::tracked([0.0, 0.0], Vec3::ZERO, Quat::IDENTITY, fov, 1.0, 64.0);
+        let [l, r, b, t] = fov.map(f32::tan);
+        let near = super::super::NEAR_PLANE;
+        for (p, expected) in [
+            (
+                Vec3::new(l * near, b * near, -near),
+                Vec3::new(-1.0, -1.0, 1.0),
+            ),
+            (Vec3::new(r * near, t * near, -near), Vec3::ONE),
+        ] {
+            assert!((view.projection.project_point3(p) - expected).length() < 1e-5);
+        }
+        assert!(
+            view.projection
+                .project_point3(Vec3::new(0.0, 0.0, -64.0))
+                .z
+                .abs()
+                < 1e-5
+        );
+    }
 
     /// The formulas `Renderer` used before views existed, kept to pin the
     /// screen view to them bit for bit.

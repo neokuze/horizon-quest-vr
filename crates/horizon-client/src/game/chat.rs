@@ -1720,10 +1720,22 @@ impl Game<'_> {
         // The fractional tick makes the smooth chat extra's slide move every
         // frame; vanilla's fade reads it too.
         let now = self.visual_ticks() as f32 + self.clock.fraction() as f32;
-        let lift = if focused { Self::chat_lift(batch) } else { 0.0 };
+        let lift = if focused {
+            Self::chat_lift(batch)
+        } else {
+            Self::xr_chat_lift()
+        };
         batch.height -= lift;
         self.ui.chat.draw(batch, &self.gui.atlas, now, focused);
         batch.height += lift;
+    }
+    /// GUI pixels the unfocused chat moves up in VR (clear of the wrist's hotbar).
+    fn xr_chat_lift() -> f32 {
+        #[cfg(target_os = "android")]
+        if horizon_client_render::android_runtime::xr_active() {
+            return horizon_client_render::chat::XR_CHAT_LIFT;
+        }
+        0.0
     }
     /// GUI pixels the chat moves up so the soft keyboard leaves it in view.
     pub(super) fn chat_lift(batch: &HudBatch) -> f32 {

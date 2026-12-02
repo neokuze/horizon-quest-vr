@@ -87,6 +87,8 @@ fn android_main(app: AndroidApp) {
     }
     log::info!("CPU: {:?} fast cores of {}", horizon_threads::fast_core_count(), std::thread::available_parallelism().map_or(0, |n| n.get()));
     let _ = game::ANDROID_APP.set(app.clone());
+    #[cfg(feature = "vr")]
+    horizon_client_render::gfx::set_openxr_activity(Some(app.clone()));
     // A panic here is already in the crash report (crash::install). Catch it so the activity is
     // still finished below: a NativeActivity whose loop died shows a dead window otherwise.
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(game::run_with)) {
@@ -97,6 +99,8 @@ fn android_main(app: AndroidApp) {
         Ok(Ok(())) => clear_launch_marks(&app),
         Err(_) => log::error!("Horizon: the game thread panicked"),
     }
+    #[cfg(feature = "vr")]
+    horizon_client_render::gfx::set_openxr_activity(None);
     logging::flush();
     // Quit Game only leaves the native loop. Finish the activity or the next
     // launch resumes a dead window (black, then it minimizes).

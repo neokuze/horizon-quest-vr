@@ -717,7 +717,26 @@ impl Game<'_> {
     /// `LevelExtractor`'s skip of the camera entity: the player's own body
     /// is drawn unless the camera is in first person, or while it sleeps.
     pub(super) fn own_body_in_view(&self) -> bool {
-        !self.camera_type.first_person() || self.sleeping.is_some() || self.studio.flying()
+        !self.camera_type.first_person()
+            || self.sleeping.is_some()
+            || self.studio.flying()
+            || self.vr_body()
+    }
+    /// VR draws the player's own body in first person (head and arms hidden: `vr_hidden`).
+    /// Not while swimming, gliding or spinning (the body lies along the view then, the eyes
+    /// inside it), as Vivecraft.
+    pub(super) fn vr_body(&self) -> bool {
+        use horizon_client::pose::Pose;
+        let lying = self.player.as_ref().is_some_and(|p| {
+            matches!(p.pose, Pose::Swimming | Pose::FallFlying | Pose::SpinAttack)
+        });
+        #[cfg(target_os = "android")]
+        return !lying && horizon_client_render::android_runtime::xr_active();
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = lying;
+            false
+        }
     }
     /// Whether the player's own model shows in the world view (its body or,
     /// while invisible, only its armour and held items).
@@ -763,6 +782,14 @@ impl Game<'_> {
         }
         let Some(m) = self.player_model.as_ref() else {
             return;
+        };
+        // VR's own body stands a little behind the eyes (Vivecraft's neck): looking down, the
+        // chest is ahead of the feet, not the shoulders under the eyes.
+        let camera = if self.vr_body() && self.camera_type.first_person() {
+            let yaw = f64::from(self.yaw).to_radians();
+            camera + glam::DVec3::new(-yaw.sin(), 0.0, yaw.cos()) * 0.15
+        } else {
+            camera
         };
         let eye = self
             .player
@@ -826,7 +853,10 @@ impl Game<'_> {
             self.spin_attack_geometry(m, camera, alpha as f32, packed, out);
             self.shoulder_parrots_geometry(m, camera, alpha as f32, packed, out);
             self.stuck_in_body_geometry(m, self.own_entity_id(), camera, alpha as f32, packed, out);
-            self.held_item_geometry(m, camera, alpha, packed, true, None, out);
+            // VR: the first-person hand holds the items.
+            if !self.vr_body() || !self.camera_type.first_person() {
+                self.held_item_geometry(m, camera, alpha, packed, true, None, out);
+            }
             // CustomHeadLayer: a pumpkin, skull or other head item.
             self.head_item_geometry(m, camera, alpha, packed, true, out);
             // `native_mob_layer`: a native mod's layer, over the vanilla ones.
@@ -889,6 +919,8 @@ impl Game<'_> {
         // `extractEntityInInventory` divides the size by the entity's scale: the
         // preview is the same size whatever the player's scale.
         m.extra.model_scale = 0.0;
+        // The whole body: VR hides the head and arms only in the world, where the eyes are.
+        m.extra.vr_hidden = 0;
         // The render state: still, facing out, the head toward the cursor.
         m.previous = m.position;
         m.body_yaw = 180.0 + x_angle * 20.0;

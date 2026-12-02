@@ -1013,6 +1013,7 @@ fn vanilla_setup(
             humanoid(p, s, &h);
             if player {
                 player_model_visibility(p, m.extra.hidden_model_parts, m.extra.spectator);
+                vr_body_visibility(p, m.extra.vr_hidden);
             }
             if m.ai.aggressive && !bow {
                 // SkeletonModel melee pose.
@@ -1123,6 +1124,18 @@ fn vanilla_setup(
 
 /// `PlayerModel.setupAnim`'s visibility: a spectator shows only its head (`showBody`), and the
 /// skin layers the player hid (`PlayerModelPart`, bit set = hidden) are off.
+/// VR's own body: the head (the eyes are in it) and the arms (the first-person hand's) hidden.
+fn vr_body_visibility(p: &mut Poses, vr_hidden: u8) {
+    if vr_hidden & 1 != 0 {
+        p.visible("head", false);
+        p.visible("hat", false);
+    }
+    if vr_hidden & 2 != 0 {
+        for part in ["right_arm", "left_arm", "right_sleeve", "left_sleeve"] {
+            p.visible(part, false);
+        }
+    }
+}
 fn player_model_visibility(p: &mut Poses, hidden: u8, spectator: bool) {
     for part in ["body", "right_arm", "left_arm", "right_leg", "left_leg"] {
         p.visible(part, !spectator);

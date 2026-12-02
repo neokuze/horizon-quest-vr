@@ -263,12 +263,16 @@ mod stars;
 mod surface_setup;
 use surface_setup::{AdapterChoice, AdapterFailure, open_adapter, pick_adapter, set_up_surface};
 mod off_page;
+#[cfg(all(target_os = "android", feature = "vr"))]
+mod openxr;
 pub mod submit;
 mod sunrise_fan;
 mod timing;
 pub mod translucency;
 pub(crate) mod upload;
 mod view;
+#[cfg(all(target_os = "android", feature = "vr"))]
+pub use openxr::set_openxr_activity;
 mod visbuffer;
 mod wgsl_prefix;
 mod world_post;
@@ -1039,6 +1043,17 @@ impl SolidPipeline {
 }
 
 pub struct Renderer {
+    #[cfg(all(target_os = "android", feature = "vr"))]
+    xr: Option<openxr::Shared>,
+    #[cfg(all(target_os = "android", feature = "vr"))]
+    xr_view: Option<View>,
+    /// VR: this eye's frame leaves the HUD and menus to their own panel (`draw_xr_hud`).
+    #[cfg(all(target_os = "android", feature = "vr"))]
+    xr_hud_apart: bool,
+    /// VR's QuestCraft mode: what moves the first-person hand from in front of the camera
+    /// to the right controller (camera-relative world to camera-relative world).
+    #[cfg(all(target_os = "android", feature = "vr"))]
+    pub(super) xr_hand: Option<Mat4>,
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
     /// The window's swapchain; `None` when rendering offscreen (`--offscreen`). Shared
@@ -2626,6 +2641,8 @@ impl Renderer {
         request: output::FrameRequest,
         display: output::DisplayReading,
     ) -> Result<Self> {
+        #[cfg(all(target_os = "android", feature = "vr"))]
+        let mut xr = previous.filter(|_| !offscreen).and_then(|r| r.xr.clone());
         let Opened {
             instance,
             surface,
@@ -2665,6 +2682,36 @@ impl Renderer {
             }
             None => {
                 let _step = crate::spans::startup::step("renderer.open_device");
+                #[cfg(all(target_os = "android", feature = "vr"))]
+                // Diagnostics: a file `xr-off` in the game's home starts without OpenXR.
+                let xr_off = std::env::var_os("HORIZON_HOME")
+                    .is_some_and(|h| std::path::Path::new(&h).join("xr-off").exists());
+                #[cfg(all(target_os = "android", feature = "vr"))]
+                let xr_device = if !offscreen
+                    && !xr_off
+                    && matches!(api.with_env(), GraphicsApi::Auto | GraphicsApi::Vulkan)
+                {
+                    match openxr::open(&window, layers) {
+                        Ok((opened, presenter)) => {
+                            XR_DEVICE.store(true, std::sync::atomic::Ordering::Relaxed);
+                            xr = Some(presenter);
+                            Some(opened)
+                        }
+                        Err(error) => {
+                            log::warn!("Horizon OpenXR: {error}; returning to flat mode");
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                #[cfg(all(target_os = "android", feature = "vr"))]
+                if let Some(opened) = xr_device {
+                    opened
+                } else {
+                    open_device(&window, offscreen, api, layers).await?
+                }
+                #[cfg(not(all(target_os = "android", feature = "vr")))]
                 open_device(&window, offscreen, api, layers).await?
             }
         };
@@ -2692,6 +2739,15 @@ impl Renderer {
         };
         let (config, present_modes, hdr_output) = if let Some((config, caps)) = configured {
             let hdr_output = hdr::output(&caps);
+            // VR: the headset shows each eye's SDR image; the window's HDR output (a layered
+            // frame the eyes' path doesn't compose) stays off.
+            #[cfg(all(target_os = "android", feature = "vr"))]
+            let hdr_output = hdr_output.filter(|_| {
+                xr.is_none()
+                    // Diagnostics: a file `xr-hdr` in the game's home keeps it on.
+                    || std::env::var_os("HORIZON_HOME")
+                        .is_some_and(|h| std::path::Path::new(&h).join("xr-hdr").exists())
+            });
             if previous.is_none() {
                 log::info!(
                     "Horizon renderer: HDR output {}",
@@ -4797,7 +4853,10 @@ impl Renderer {
         let multi_draw = device
             .features()
             .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
-            && indirect_execution;
+            && indirect_execution
+            // On the device OpenXR creates (Quest), the terrain's indirect multi-draws draw
+            // nothing, with no error: the per-draw calls instead.
+            && !XR_DEVICE.load(std::sync::atomic::Ordering::Relaxed);
         let batchable = translucent_batchable(&adapter.get_info(), multi_draw);
         crate::graphics::offer_translucent_batching(batchable);
         let translucent_batching = batchable && translucent_batching;
@@ -4916,6 +4975,14 @@ impl Renderer {
             display_fresh: false,
             instance,
             adapter,
+            #[cfg(all(target_os = "android", feature = "vr"))]
+            xr,
+            #[cfg(all(target_os = "android", feature = "vr"))]
+            xr_view: None,
+            #[cfg(all(target_os = "android", feature = "vr"))]
+            xr_hud_apart: false,
+            #[cfg(all(target_os = "android", feature = "vr"))]
+            xr_hand: None,
             surface: surface.map(Arc::new),
             spare_surface: std::sync::Mutex::new(None),
             offscreen,
@@ -5392,6 +5459,14 @@ impl Renderer {
     /// Android: the native window is destroyed while the app is in the
     /// background; the surface made from it goes with it.
     pub fn lose_surface(&mut self) {
+        #[cfg(all(target_os = "android", feature = "vr"))]
+        if let Some(xr) = &self.xr {
+            self.frame_gen.stop();
+            self.queue.wait();
+            xr.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .suspend();
+        }
         self.surface = None;
         *self
             .spare_surface
@@ -5405,6 +5480,13 @@ impl Renderer {
             return Ok(());
         }
         self.recreate_surface()?;
+        #[cfg(all(target_os = "android", feature = "vr"))]
+        if let Some(xr) = &self.xr {
+            let mut xr = xr.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Err(error) = xr.resume() {
+                xr.fallback(&*error);
+            }
+        }
         self.suspended = self.config.width == 0 || self.config.height == 0;
         Ok(())
     }
@@ -7651,6 +7733,10 @@ impl Renderer {
     }
     /// The views `render` draws `frame` from.
     pub fn views(&self, frame: &Frame) -> ViewSet {
+        #[cfg(all(target_os = "android", feature = "vr"))]
+        if let Some(view) = self.xr_view {
+            return ViewSet::single(view);
+        }
         ViewSet::single(self.screen_view(
             frame.fov_degrees,
             frame.yaw,
@@ -7668,6 +7754,18 @@ impl Renderer {
         bob: Mat4,
         depth_far: f32,
     ) -> Frustum {
+        #[cfg(all(target_os = "android", feature = "vr"))]
+        if self.xr.as_ref().is_some_and(|xr| {
+            xr.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .has_session()
+        }) {
+            // CPU geometry is built before xrLocateViews. Leave directional culling
+            // to the per-eye renderer, which has the predicted poses for this frame.
+            return Frustum {
+                planes: [glam::Vec4::W; 6],
+            };
+        }
         let views = ViewSet::single(self.screen_view(fov_degrees, yaw, pitch, depth_far));
         Frustum {
             planes: frustum(views.cull().view_proj(bob)),
@@ -7684,6 +7782,18 @@ impl Renderer {
         bob: Mat4,
         depth_far: f32,
     ) -> Frustum {
+        #[cfg(all(target_os = "android", feature = "vr"))]
+        if self.xr.as_ref().is_some_and(|xr| {
+            xr.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .has_session()
+        }) {
+            // CPU geometry is built before xrLocateViews. Leave directional culling
+            // to the per-eye renderer, which has the predicted poses for this frame.
+            return Frustum {
+                planes: [glam::Vec4::W; 6],
+            };
+        }
         let views = ViewSet::single(self.screen_view(fov_degrees, yaw, pitch, depth_far));
         taa_frustum(
             views.cull().view_proj(bob),
@@ -7826,6 +7936,71 @@ impl Renderer {
             );
         }
     }
+    #[cfg(all(target_os = "android", feature = "vr"))]
+    fn draw_xr_view(
+        &mut self,
+        frame: &Frame,
+        view: View,
+        target: &wgpu::Texture,
+        hud_apart: bool,
+    ) -> Result<bool> {
+        self.xr_hud_apart = hud_apart;
+        let surface = self.surface.take();
+        let offscreen = self.offscreen.replace(target.clone());
+        let frame_gen = std::mem::replace(&mut self.frame_gen.on, false);
+        self.xr_view = Some(view);
+        let drawn = self.draw_frame(frame, None, self.output);
+        self.xr_view = None;
+        self.frame_gen.on = frame_gen;
+        self.offscreen = offscreen;
+        self.surface = surface;
+        drawn
+    }
+
+    /// This frame is one VR eye's.
+    fn xr_eye(&self) -> bool {
+        #[cfg(all(target_os = "android", feature = "vr"))]
+        return self.xr_view.is_some();
+        #[cfg(not(all(target_os = "android", feature = "vr")))]
+        false
+    }
+
+    /// VR: the HUD and menus alone, on a transparent `target` the size of the frame.
+    #[cfg(all(target_os = "android", feature = "vr"))]
+    fn draw_xr_hud(&mut self, frame: &Frame, target: &wgpu::Texture) {
+        let view = target.create_view(&Default::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("OpenXR HUD panel"),
+            });
+        let attachments = [Some(wgpu::RenderPassColorAttachment {
+            view: &view,
+            resolve_target: None,
+            depth_slice: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+        })];
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("OpenXR HUD clear"),
+            color_attachments: &attachments,
+            ..Default::default()
+        }));
+        self.hud.draw_range(
+            &mut encoder,
+            &view,
+            None,
+            &self.depth,
+            frame.hud,
+            [target.width(), target.height()],
+            0..frame.hud.vertices.len() as u32,
+            None,
+        );
+        self.queue.submit([encoder.finish()]);
+    }
+
     pub fn render(&mut self, frame: &Frame) -> Result<bool> {
         crate::sdk_post::capture(frame);
         // A lost device cannot accept uploads either. Leave recovery to the
@@ -7833,16 +8008,53 @@ impl Renderer {
         if self.device_lost() {
             return Err("the graphics device was lost".into());
         }
+        // Diagnostics: without OpenXR, a file `xr-shot` in the game's home saves the frame.
+        #[cfg(target_os = "android")]
+        if self.screenshot.is_none()
+            && let Some(home) = std::env::var_os("HORIZON_HOME")
+        {
+            let home = std::path::PathBuf::from(home);
+            #[cfg(feature = "vr")]
+            let flat = self.xr.is_none();
+            #[cfg(not(feature = "vr"))]
+            let flat = true;
+            if flat && std::fs::remove_file(home.join("xr-shot")).is_ok() {
+                self.screenshot = Some(ScreenshotRequest {
+                    path: home.join("flat-shot.png"),
+                    size: None,
+                    scaled: false,
+                    background: false,
+                });
+            }
+        }
         let saved = self.screenshot_saves.finished();
         self.saved_screenshots.extend(saved);
         if let Some(request) = self.capture.take() {
             let result = self.write_capture(&request, frame);
             self.capture_result = Some(result.map_err(|e| e.to_string()));
         }
-        let scaled = self.screenshot_size();
-        let rendered = match scaled {
-            Some(size) => self.draw_scaled_frame(frame, size),
-            None => self.draw_frame(frame, None, self.output),
+        #[cfg(all(target_os = "android", feature = "vr"))]
+        let xr_drawn = if self.suspended {
+            None
+        } else {
+            self.xr.clone().and_then(|xr| {
+                let mut xr = xr.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                match xr.render(self, frame) {
+                    Ok(drawn) => drawn,
+                    Err(error) => {
+                        xr.fallback(&*error);
+                        None
+                    }
+                }
+            })
+        };
+        #[cfg(not(all(target_os = "android", feature = "vr")))]
+        let xr_drawn: Option<bool> = None;
+        let scaled = xr_drawn.is_none().then(|| self.screenshot_size()).flatten();
+        let rendered = match (xr_drawn, scaled) {
+            (Some(drawn), _) => Ok(drawn),
+            (_, Some(size)) => self.draw_scaled_frame(frame, size),
+            (_, None) => self.draw_frame(frame, None, self.output),
         };
         // A frame that was not drawn still submits the section copies and
         // atlas patches (glyphs, skins, maps), which the caller already took.
@@ -8174,11 +8386,20 @@ impl Renderer {
             frame.boss_darken,
         );
         let views = self.views(frame);
-        let pose = frame.bob * frame.spin;
+        #[cfg(all(target_os = "android", feature = "vr"))]
+        let xr_eye = self.xr_view.is_some();
+        #[cfg(not(all(target_os = "android", feature = "vr")))]
+        let xr_eye = false;
+        let pose = if xr_eye {
+            Mat4::IDENTITY
+        } else {
+            frame.bob * frame.spin
+        };
         let view_proj = views.primary().view_proj(pose);
         laps.lap("r_acquire");
         // TAA runs where the world post pass does, not under a shader pack's own.
-        let taa = !frame.title
+        let taa = !xr_eye
+            && !frame.title
             && self.pack_post.as_ref().is_none_or(|p| p.1.is_none())
             && self.native.as_ref().is_none_or(|n| n.post.is_none());
         let hdr_lighting = self.shader_pack_kind().is_none();
@@ -8221,7 +8442,7 @@ impl Renderer {
         }
         let view = views.primary().view;
         // The hand's bob and view (`hand_globals`).
-        let hand_view = frame.bob * view;
+        let hand_view = if xr_eye { view } else { frame.bob * view };
         let sun_angle = frame.sky.sun_angle.to_radians();
         // Celestial bodies rotate around the X axis; angle 0 = noon.
         let sun = Vec3::new(0.0, sun_angle.cos(), -sun_angle.sin());
@@ -8277,7 +8498,7 @@ impl Renderer {
                 views.primary().aspect,
                 views.primary().tan_half_fov,
             ],
-            inverse_view: view.inverse().to_cols_array_2d(),
+            inverse_view: (view.inverse() * xr_ray_shear(views.primary())).to_cols_array_2d(),
             sunrise: frame.sky.sunrise_color,
             sun: [sun.x, sun.y, sun.z, frame.sky.star_brightness],
             fog_ends: [
@@ -8391,6 +8612,14 @@ impl Renderer {
             self.config.height.max(1) as f32,
             frame.depth_far,
         ));
+        // VR: the eye's own lens, so the hand stands in depth for both eyes; in QuestCraft
+        // mode `xr_hand` carries it to the controller.
+        #[cfg(all(target_os = "android", feature = "vr"))]
+        let hand_view_proj = match self.xr_view {
+            Some(eye) => eye.projection * view * self.xr_hand.unwrap_or(Mat4::IDENTITY),
+            None => hand_projection * frame.bob * view,
+        };
+        #[cfg(not(all(target_os = "android", feature = "vr")))]
         let hand_view_proj = hand_projection * frame.bob * view;
         let hand_globals = Globals {
             view_proj: hand_view_proj.to_cols_array_2d(),
@@ -8529,7 +8758,10 @@ impl Renderer {
             .native
             .as_ref()
             .is_some_and(|n| n.displacement.is_some());
+        // VR eyes: the CPU's lists (the GPU pass and the visibility buffer drop the terrain
+        // under a tracked, off-centre eye).
         let mut gpu_frame = self.gpu_culling.is_some()
+            && (!self.xr_eye() || XR_GPU_CULLING.load(std::sync::atomic::Ordering::Relaxed))
             && !frame.title
             && !pack_terrain
             && shadow_view.is_none()
@@ -9349,7 +9581,12 @@ impl Renderer {
             let view = views.primary();
             // Far enough for the disc's rim, 512 out: the sky draws without a depth test.
             let fov = (2.0 * view.tan_half_fov.atan()).to_degrees();
-            let projection = jitter * world_projection(fov, view.aspect, 2048.0) * pose;
+            let lens = if xr_eye {
+                view.projection
+            } else {
+                world_projection(fov, view.aspect, 2048.0)
+            };
+            let projection = jitter * lens * pose;
             let [r, g, b, ..] = frame.sky.sky_color;
             let sky =
                 core_sky::uniforms(block, projection, view.view, [r, g, b, 1.0], fog_color, fog);
@@ -9903,6 +10140,21 @@ impl Renderer {
         // pass's counts come back, with the CPU's part of it: the sections the walk listed but
         // those whose solid quads the pass drew (it counts them), its draws and every call.
         let cpu = [listed - gpu_solid, section_draws, section_draw_calls];
+        #[cfg(all(target_os = "android", feature = "vr"))]
+        if self.xr_view.is_some() && self.frame_serial % 180 < 2 {
+            let v = views.primary();
+            log::info!(
+                "Horizon OpenXR eye: listed {listed}, draws {section_draws}, calls {section_draw_calls}, gpu {gpu_frame}, fog {:?} distance {} underwater {} env {:?}, camera {:?}, eye {:?}, view {:?}, proj {:?}",
+                frame.fog.map(|f| [f.environmental_start, f.environmental_end, f.render_distance_start, f.render_distance_end, f.color[3]]),
+                frame.distance,
+                frame.underwater,
+                frame.environment_fog,
+                frame.camera,
+                eye,
+                v.view.to_cols_array(),
+                v.projection.to_cols_array(),
+            );
+        }
         if gpu_frame && let Some(gpu) = &mut self.gpu_culling {
             gpu.dispatch(&mut encoder, self.own_timing.as_mut());
         } else {
@@ -10418,6 +10670,7 @@ impl Renderer {
         // Solid terrain through the visibility buffer (`visbuffer`): flat frames without a
         // pack drawing terrain, a material stage, a surface target or a shadow pass.
         let vis_frame = flat_frame
+            && (!self.xr_eye() || XR_GPU_CULLING.load(std::sync::atomic::Ordering::Relaxed))
             && !frame.title
             && !pack_terrain
             && !pack_draws_terrain
@@ -12280,6 +12533,15 @@ impl Renderer {
         if layered && let Some(hdr) = &self.hdr {
             hdr.keep_world(encoder, timing.as_mut());
         }
+        // VR: the HUD and menus go on their own panel (`draw_xr_hud`), drawn once and
+        // placed at a distance by the runtime, not into each eye at the same screen spot.
+        #[cfg(all(target_os = "android", feature = "vr"))]
+        if self.xr_view.is_some() && self.xr_hud_apart {
+            if overlay.real {
+                self.own_timing = timing;
+            }
+            return readback;
+        }
         // What the HUD and menus draw on: the layered frame's HUD target, else the frame.
         let hud = self
             .hdr
@@ -12612,6 +12874,36 @@ struct Overlay {
     hand_drawn: bool,
     /// Camera-relative world to clip space for the hand: its own field of view and the bob.
     hand_view_proj: Mat4,
+}
+
+/// The device came from OpenXR (`openxr::open`).
+pub(crate) static XR_DEVICE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Diagnostics: VR eyes may use GPU culling and the visibility buffer.
+pub(crate) static XR_GPU_CULLING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// What turns the sky's view ray, which shaders rebuild for a centred lens
+/// (`ndc * (aspect * tan_half_fov, tan_half_fov)`, z = -1), into `view`'s own: a VR eye's
+/// lens is off-centre, so without this the horizon sits apart in the two eyes.
+fn xr_ray_shear(view: &View) -> Mat4 {
+    let p = view.projection;
+    // x_ndc = (p00 x + p20 z) / -z: a ray (x, y, -1) reaches x_ndc = p00 x - p20.
+    let (sx, sy) = (p.x_axis.x, p.y_axis.y);
+    let (ox, oy) = (p.z_axis.x, p.z_axis.y);
+    if ox == 0.0 && oy == 0.0 {
+        return Mat4::IDENTITY;
+    }
+    let (ax, ay) = (view.aspect * view.tan_half_fov, view.tan_half_fov);
+    // The shader's ray is (ndc.x * ax, ndc.y * ay, -1); the lens's is
+    // ((ndc.x + ox) / sx, (ndc.y + oy) / sy, -1).
+    Mat4::from_cols(
+        glam::Vec4::new(1.0 / (sx * ax), 0.0, 0.0, 0.0),
+        glam::Vec4::new(0.0, 1.0 / (sy * ay), 0.0, 0.0),
+        glam::Vec4::new(-ox / sx, -oy / sy, 1.0, 0.0),
+        glam::Vec4::W,
+    )
 }
 
 pub(crate) fn world_projection(fov_degrees: f32, aspect: f32, far: f32) -> Mat4 {

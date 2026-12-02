@@ -72,6 +72,9 @@ const DELETION_DELAY: u64 = 60;
 /// and how far left of its place it starts (GUI pixels).
 const INTRO_TICKS: f32 = 5.0;
 const INTRO_WIDTH: f32 = 12.0;
+/// GUI pixels the unfocused chat moves up in VR, so its last line stays off the wrist's
+/// hotbar crop and the chat gets its own panel.
+pub const XR_CHAT_LIFT: f32 = 16.0;
 
 /// `ChatVisiblity`: the Chat option's three values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

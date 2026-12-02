@@ -122,11 +122,53 @@ pub(super) async fn open_adapter(
         ));
     }
     describe_adapter(adapter);
-    let info = adapter.get_info();
-    let limits = adapter.limits();
     if let Err(e) = check_layers(adapter, layers) {
         return Err(AdapterFailure::Failed(format!("{name}: {e}")));
     }
+    let desc = device_descriptor(adapter);
+    #[cfg(not(target_os = "macos"))]
+    let opened = match adapter.get_info().backend {
+        wgpu::Backend::Vulkan => horizon_hdr::open_vulkan_device(adapter, &desc),
+        _ => None,
+    };
+    #[cfg(target_os = "macos")]
+    let opened = None;
+    let opened = match opened {
+        Some(opened) => opened,
+        None => adapter.request_device(&desc).await,
+    };
+    let (device, queue) = match opened {
+        Ok(opened) => opened,
+        Err(e) => return Err(AdapterFailure::Failed(format!("{name} device: {e}"))),
+    };
+    let device_lost = watch_device(&device);
+    let configured = match (surface, caps) {
+        (Some(surface), Some(caps)) => Some(
+            set_up_surface(
+                surface,
+                adapter,
+                &device,
+                &device_lost,
+                caps,
+                window.inner_size(),
+                None,
+                true,
+            )
+            .map_err(AdapterFailure::CannotPresent)?,
+        ),
+        _ => None,
+    };
+    Ok(Adapted {
+        device,
+        queue,
+        device_lost,
+        configured,
+    })
+}
+/// Both window and OpenXR devices run the same renderer and need its features.
+pub(super) fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static> {
+    let info = adapter.get_info();
+    let limits = adapter.limits();
     // Mappable primary buffers: section pages that no longer fit in
     // video memory go to system memory. Shader packs' 16-bit normalized buffers (render
     // targets with the adapter's own format features) and R11F_G11F_B10F: a float
@@ -163,7 +205,7 @@ pub(super) async fn open_adapter(
         limits.max_storage_buffer_binding_size,
         limits.max_texture_array_layers,
     ));
-    let desc = wgpu::DeviceDescriptor {
+    wgpu::DeviceDescriptor {
         label: Some("Horizon device"),
         required_features: features,
         required_limits: limits,
@@ -173,23 +215,12 @@ pub(super) async fn open_adapter(
         memory_hints: wgpu::MemoryHints::MemoryUsage,
         experimental_features: ray_query::experimental(features),
         ..Default::default()
-    };
-    #[cfg(not(target_os = "macos"))]
-    let opened = match info.backend {
-        wgpu::Backend::Vulkan => horizon_hdr::open_vulkan_device(adapter, &desc),
-        _ => None,
-    };
-    #[cfg(target_os = "macos")]
-    let opened = None;
-    let opened = match opened {
-        Some(opened) => opened,
-        None => adapter.request_device(&desc).await,
-    };
-    let (device, queue) = match opened {
-        Ok(opened) => opened,
-        Err(e) => return Err(AdapterFailure::Failed(format!("{name} device: {e}"))),
-    };
-    let device_lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    }
+}
+
+pub(super) fn watch_device(device: &wgpu::Device) -> Arc<std::sync::atomic::AtomicBool> {
+    use std::sync::atomic::AtomicBool;
+    let device_lost = Arc::new(AtomicBool::new(false));
     let lost = device_lost.clone();
     device.set_device_lost_callback(move |reason, message| {
         // A device destroyed on purpose was not lost.
@@ -199,29 +230,9 @@ pub(super) async fn open_adapter(
         log::warn!("Horizon renderer: the graphics device was lost ({reason:?}: {message})");
         lost.store(true, std::sync::atomic::Ordering::Relaxed);
     });
-    let configured = match (surface, caps) {
-        (Some(surface), Some(caps)) => Some(
-            set_up_surface(
-                surface,
-                adapter,
-                &device,
-                &device_lost,
-                caps,
-                window.inner_size(),
-                None,
-                true,
-            )
-            .map_err(AdapterFailure::CannotPresent)?,
-        ),
-        _ => None,
-    };
-    Ok(Adapted {
-        device,
-        queue,
-        device_lost,
-        configured,
-    })
+    device_lost
 }
+
 /// Logs a sprite split below the CPU's (the GPU's limit), and warns when Metal's arrays grew
 /// past 512 layers (#12155), so a big pack's texture-corruption report ties to it (#8471).
 pub(super) fn log_sprite_split(info: &wgpu::AdapterInfo, split: u32, layers: u32) {

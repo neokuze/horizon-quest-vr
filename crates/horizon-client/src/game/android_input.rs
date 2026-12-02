@@ -101,7 +101,9 @@ pub(super) fn pad_state() -> PadState {
             triggers[i] = 1.0;
         }
     }
-    PadState { buttons: s.keys | s.hat, left: s.left, right: [right[0], -right[1]], triggers }
+    let pad = PadState { buttons: s.keys | s.hat, left: s.left, right: [right[0], -right[1]], triggers };
+    // A VR headset's controllers (OpenXR) play as the same pad.
+    pad.merge(&horizon_client_render::android_runtime::xr_pad())
 }
 
 /// Everything let go (the app went to the background, a controller went away).

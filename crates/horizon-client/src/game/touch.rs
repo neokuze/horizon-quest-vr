@@ -1689,7 +1689,11 @@ impl Game<'_> {
     }
 
     pub(super) fn touch_hides_crosshair(&self) -> bool {
-        // The crosshair always shows: place and break act at it.
+        // The crosshair always shows: place and break act at it. VR's QuestCraft mode aims
+        // with the controller: the block outline shows where, not a crosshair.
+        #[cfg(target_os = "android")]
+        return horizon_client_render::android_runtime::xr_controller_mode();
+        #[cfg(not(target_os = "android"))]
         false
     }
 

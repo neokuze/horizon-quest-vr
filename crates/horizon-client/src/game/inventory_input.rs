@@ -319,6 +319,11 @@ impl Game<'_> {
     /// and a sneak the key no longer held: #4166's in-game report), so a
     /// cached key set is not vanilla's answer.
     pub(super) fn has_shift_down(&self) -> bool {
+        // VR: the laser's other hand holds its trigger.
+        #[cfg(target_os = "android")]
+        if horizon_client_render::android_runtime::xr_shift() {
+            return true;
+        }
         self.modifiers.shift_key()
     }
     /// The same live word for Control (`InputWithModifiers.hasControlDown`).

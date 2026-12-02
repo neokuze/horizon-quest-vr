@@ -90,6 +90,7 @@ libc = "0.2"
 [features]
 default = ["audio"]
 audio = ["horizon-client/audio"]
+vr = ["horizon-client-render/vr"]
 # Never on (gilrs has no Android backend); declared so the shared game code's cfg checks know it.
 controllers = []
 rng-trace = []

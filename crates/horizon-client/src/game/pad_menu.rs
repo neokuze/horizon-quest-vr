@@ -634,6 +634,37 @@ impl Game<'_> {
     /// up (`pad_synthetic_event`), not the window's. A controller's click or
     /// a focused widget's is not the mouse, so the native mods' mouse hooks
     /// skip it.
+    /// VR: the controller's laser on the menu panel is the mouse there; its trigger clicks.
+    /// In game (no menu) the trigger stays the pad's attack.
+    #[cfg(target_os = "android")]
+    pub(super) fn xr_pointer_frame(&mut self, event_loop: &dyn EventLoopCtl) {
+        let pointer = horizon_client_render::android_runtime::take_xr_pointer();
+        horizon_client_render::android_runtime::set_xr_menu(self.pad_in_menu());
+        if !self.pad_in_menu() {
+            return;
+        }
+        let Some(batch) = self.gui_scale() else {
+            return;
+        };
+        if let Some([u, v]) = pointer.at {
+            let at = (u * batch.width, v * batch.height);
+            if self.pad.menu.pos != Some(at) {
+                self.pad_pointer_to(event_loop, at);
+            }
+        }
+        if let Some(pressed) = pointer.click
+            && (pointer.at.is_some() || !pressed)
+        {
+            self.pad_pointer_button(event_loop, false, pressed);
+        }
+        // The grip is the right button: split a stack, place one at a time.
+        if let Some(pressed) = pointer.right_click
+            && (pointer.at.is_some() || !pressed)
+        {
+            self.pad_pointer_button(event_loop, true, pressed);
+        }
+    }
+
     pub(super) fn pad_synthetic_input(&self) -> bool {
         self.pad.menu.synthetic
     }
@@ -2396,7 +2427,8 @@ impl Game<'_> {
     /// Steam's on a Steam Deck (`steam://open/keyboard`, which types into
     /// the window like a real keyboard).
     fn pad_open_keyboard(&mut self) {
-        // Android: the system keyboard (android_ime) is the only one.
+        // Android: the system keyboard (android_ime) is the only one; in VR, Meta's overlay
+        // keyboard (the manifest's `oculus.software.overlay_keyboard`).
         if cfg!(target_os = "android") {
             return;
         }

@@ -371,6 +371,87 @@ impl Game<'_> {
 
     /// Once per loop iteration: read the pads and act on button changes.
     pub(super) fn poll_pads(&mut self, event_loop: &dyn EventLoopCtl) {
+        #[cfg(target_os = "android")]
+        self.xr_pointer_frame(event_loop);
+        // VR: the player looks where the head does; the stick turns the body.
+        #[cfg(target_os = "android")]
+        if let Some((yaw, pitch)) =
+            horizon_client_render::android_runtime::xr_look(self.yaw, self.pitch)
+        {
+            self.yaw = yaw;
+            self.pitch = pitch;
+        }
+        // VR: Y held opens the chat; its keyboard opens with it (`pad_open_keyboard`).
+        #[cfg(target_os = "android")]
+        if horizon_client_render::android_runtime::take_xr_chat() && !self.pad_in_menu() {
+            self.open_chat("", false);
+        }
+        // VR swing (Vivecraft): a smack that reaches a block or a creature within arm's
+        // length of the hand hits it, as the trigger held for a moment.
+        #[cfg(target_os = "android")]
+        if horizon_client_render::android_runtime::take_xr_swing() && !self.pad_in_menu() {
+            // Vivecraft's reaches from the hand, by what it holds: the weapon's length for
+            // blocks (its tip must get there), and for creatures the entity reach less the
+            // arm (2.5 blocks with a sword, 62% of it with a tool, 16% with anything else).
+            let held = self.held().map(|s| s.item.to_string());
+            let (weapon, creature) = match held.as_deref() {
+                Some(id)
+                    if id.ends_with("_sword")
+                        || id.ends_with("_spear")
+                        || id == "minecraft:trident"
+                        || id == "minecraft:mace" =>
+                {
+                    (0.6, 2.5)
+                }
+                Some(id)
+                    if ["_pickaxe", "_axe", "_shovel", "_hoe"].iter().any(|t| id.ends_with(t))
+                        || id == "minecraft:shears" =>
+                {
+                    (0.35, 1.55)
+                }
+                Some(_) => (0.1, 0.4),
+                None => (0.0, 0.3),
+            };
+            // A little past the tip: the controller sits inside the hand.
+            let block_reach: f64 = weapon + 0.15;
+            let block = self.aim().is_some_and(|(origin, _)| {
+                self.pick().is_some_and(|hit| {
+                    let d: f64 = (0..3).map(|i| (hit.point[i] - origin[i]).powi(2)).sum();
+                    d <= block_reach * block_reach
+                })
+            });
+            let creature = self
+                .pick_entity_hit_at()
+                .is_some_and(|(distance, id)| id.is_some() && distance <= creature);
+            let reached = block || creature;
+            if reached {
+                horizon_client_render::android_runtime::xr_attack_for(
+                    std::time::Duration::from_millis(300),
+                );
+            }
+        }
+        // VR room-scale: the head's walk across the room moves the player.
+        #[cfg(target_os = "android")]
+        {
+            // A centimetre at a time (the head's tremble is no step); held back while the
+            // player is in the air, and dropped while running (the stick moves then).
+            use horizon_client_render::android_runtime::{add_xr_room_move, take_xr_room_move};
+            let [dx, dz] = take_xr_room_move();
+            if dx.hypot(dz) < 0.01 || !self.vr_room_move(dx, dz) {
+                let running = self.player.as_ref().is_some_and(|p| p.sprinting);
+                if !running {
+                    add_xr_room_move(dx, dz);
+                }
+            }
+        }
+        // VR's own body in first person: no head (the eyes are in it), no arms (the hand's).
+        #[cfg(target_os = "android")]
+        {
+            let hidden = if self.vr_body() && self.camera_type.first_person() { 3 } else { 0 };
+            if let Some(m) = self.player_model.as_mut() {
+                m.extra.vr_hidden = hidden;
+            }
+        }
         self.pad.virtual_input = self.pad.injected != PadState::default();
         let context = self.pad_context();
         if let Some(old) = self.pad.context.filter(|old| *old != context) {

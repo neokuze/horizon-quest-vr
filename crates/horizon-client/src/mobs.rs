@@ -1045,6 +1045,9 @@ pub struct Extra {
     /// The skin layers a player hides (`PlayerModelPart` bits, set to
     /// `Avatar.DATA_PLAYER_MODE_CUSTOMISATION` inverted); 0 shows all.
     pub hidden_model_parts: u8,
+    /// VR's own body (`player_model_visibility`): bit 0 hides the head and hat (the eyes
+    /// are in it), bit 1 the arms and sleeves (the first-person hand draws them).
+    pub vr_hidden: u8,
     /// `AvatarRenderState.isSpectator`: a player in spectator mode shows only its head.
     pub spectator: bool,
     pub elytra: ElytraAnimation,

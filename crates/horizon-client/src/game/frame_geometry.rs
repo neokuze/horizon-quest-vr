@@ -147,7 +147,12 @@ impl Game<'_> {
         else {
             return;
         };
-        let z_rot = if left { -0.1 } else { 0.1 };
+        // VR holds the arm straight along the controller (Vivecraft's `renderHand`).
+        let z_rot = match (self.vr_arms_now(), left) {
+            (true, _) => 0.0,
+            (false, true) => -0.1,
+            (false, false) => 0.1,
+        };
         let pose = |p: &horizon_client::mobs::Part| {
             let mut pose = p.pose;
             pose[3] = 0.0;
@@ -156,6 +161,15 @@ impl Game<'_> {
             pose
         };
         horizon_client::mobs::render_model(arm, m, &pose, [r.u0, r.v0, r.u1, r.v1], light, 0, out);
+    }
+    /// VR's QuestCraft mode is placing the hands at the controllers.
+    fn vr_arms_now(&self) -> bool {
+        #[cfg(target_os = "android")]
+        return horizon_client_render::android_runtime::xr_hand_matrices()
+            .iter()
+            .any(Option::is_some);
+        #[cfg(not(target_os = "android"))]
+        false
     }
     /// FirstPersonHandsAndItemsRenderer: the right arm or the held items of
     /// both hands in view space, converted to camera-relative world space,
@@ -211,6 +225,12 @@ impl Game<'_> {
             .is_some_and(|p| p.auto_spin_attack_ticks > 0);
         let items = self.visible_hand_items();
         let off_hand_empty = items[1].is_none();
+        // VR's QuestCraft mode: each hand at its controller (left, right), both arms shown.
+        #[cfg(target_os = "android")]
+        let vr_hands = horizon_client_render::android_runtime::xr_hand_matrices();
+        #[cfg(not(target_os = "android"))]
+        let vr_hands: [Option<glam::Mat4>; 2] = [None; 2];
+        let vr_arms = vr_hands.iter().any(Option::is_some);
         // Combat feel Legacy: a sword is held up while use is held, as 1.8.9's block looked.
         // Only the picture changes: the clicks and what they send stay 26.3's.
         let legacy_block = self.pvp_legacy_look()
@@ -276,6 +296,32 @@ impl Game<'_> {
             };
             // The main hand on its arm, the off hand on the other one.
             let left = self.settings.main_hand_left != (hand == Hand::Off);
+            // VR: vanilla's view-space hand moved so the hand's end is at the controller
+            // (vanilla holds it about 0.56 aside, 0.52 down and 0.72 ahead; the arm reaches
+            // another 0.3 or so past where it starts).
+            let vr_controller = vr_hands[usize::from(!left)];
+            // The held item at the controller, at 0.6 of its size (Vivecraft holds tools at
+            // 0.7 and items at 0.4).
+            let to_world = match vr_controller {
+                Some(controller) => {
+                    let side = if left { 0.56 } else { -0.56 };
+                    controller
+                        * glam::Mat4::from_scale(glam::Vec3::splat(0.6))
+                        * glam::Mat4::from_translation(glam::Vec3::new(side, 0.52, 0.72))
+                }
+                None => to_world,
+            };
+            // VR draws the arm under the item too.
+            let vr_arm = vr_controller.map(|controller| {
+                let slim = self.player_model.as_ref().is_some_and(|m| m.slim);
+                let x = if slim { 0.34375 } else { 0.375 };
+                let side = if left { -1.0 } else { 1.0 };
+                controller
+                    * glam::Mat4::from_scale(glam::Vec3::splat(0.4))
+                    * glam::Mat4::from_translation(glam::Vec3::new(-x * side, 0.0, 0.75))
+                    * glam::Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2)
+                    * glam::Mat4::from_rotation_y(std::f32::consts::PI)
+            });
             // A Legacy sword held up hides the off hand's shield.
             if hand == Hand::Off && legacy_block {
                 continue;
@@ -284,16 +330,33 @@ impl Game<'_> {
                 // renderArmWithItem: only the main hand's empty arm shows,
                 // on the main arm (the left one with the main hand set to
                 // left), and not while the player is invisible.
-                if hand == Hand::Off || self.own_invisible() {
+                if (hand == Hand::Off && !vr_arms) || self.own_invisible() {
                     continue;
                 }
-                // renderPlayerArm
-                let m = to_world
-                    * horizon_client::first_person::player_arm_pose(left, inverse_height, attack);
+                // renderPlayerArm; in VR the arm hangs from the controller as Vivecraft draws it:
+                // a 0.4 scale, its hand at the controller and the arm reaching back along it
+                // (0.75: the arm's twelve pixels; x: the arm's centre from its pivot).
+                let m = match vr_arm {
+                    Some(arm) => arm,
+                    None => {
+                        to_world
+                            * horizon_client::first_person::player_arm_pose(
+                                left,
+                                inverse_height,
+                                attack,
+                            )
+                    }
+                };
                 runs.push((out.len() as u32, 0));
                 self.first_person_arm(left, m, packed, &mut out);
                 continue;
             };
+            if let Some(arm) = vr_arm
+                && !self.own_invisible()
+            {
+                runs.push((out.len() as u32, 0));
+                self.first_person_arm(left, arm, packed, &mut out);
+            }
             let item_id = self.rendered_item_id(&stack.item);
             if let Some(id) = maps::map_id(&stack) {
                 use horizon_client::first_person::{MapHold, map_arm_poses, one_handed_map_pose};
