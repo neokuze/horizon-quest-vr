@@ -231,6 +231,9 @@ impl Game<'_> {
         #[cfg(not(target_os = "android"))]
         let vr_hands: [Option<glam::Mat4>; 2] = [None; 2];
         let vr_arms = vr_hands.iter().any(Option::is_some);
+        // VR: both hands are the player's own, always there (the flat view hides one while
+        // a bow draws or a crossbow is loaded).
+        let shown = if vr_arms { [true, true] } else { shown };
         // Combat feel Legacy: a sword is held up while use is held, as 1.8.9's block looked.
         // Only the picture changes: the clicks and what they send stay 26.3's.
         let legacy_block = self.pvp_legacy_look()
@@ -464,6 +467,12 @@ impl Game<'_> {
                     ItemPose::Stab
                 }
                 _ => ItemPose::Swing,
+            };
+            // VR: a crossbow stays in the hand at its controller while it loads and once
+            // loaded; the flat view's poses move it to the middle of the screen.
+            let pose = match pose {
+                ItemPose::Crossbow { .. } if vr_controller.is_some() => ItemPose::Swing,
+                pose => pose,
             };
             let mut m = to_world
                 * horizon_client::first_person::item_pose(left, inverse_height, attack, pose);
