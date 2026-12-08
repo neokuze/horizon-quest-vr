@@ -1247,5 +1247,9 @@
   "horizon.vr.guide": "Guide Selector",
   "horizon.vr.guide.tooltip": "A bright line on a dark rim around the block you aim at, seen by day and by night, and a gold box around the creature you aim at.",
   "horizon.vr.body_crouch": "Crouch With Your Body",
-  "horizon.vr.body_crouch.tooltip": "Crouching for real sneaks (and raises a held shield), as the sneak button does. Turn it off to play seated."
+  "horizon.vr.body_crouch.tooltip": "Crouching for real sneaks (and raises a held shield), as the sneak button does. Turn it off to play seated.",
+  "horizon.vr.real_shield": "Realistic Shield",
+  "horizon.vr.real_shield.tooltip": "Crouching raises a held shield, and it guards where your arm holds it. Off: use raises it and it guards where you look, as in the flat game.",
+  "horizon.vr.real_bow": "Realistic Bow",
+  "horizon.vr.real_bow.tooltip": "Nock with your other hand at the bow and draw the string back. Off: hold a trigger to draw and let go to shoot."
 }

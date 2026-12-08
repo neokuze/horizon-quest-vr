@@ -133,11 +133,11 @@ impl Game<'_> {
         })
     }
     /// The flattened way a raised blocking item faces: the head's (`calculateViewVector(0,
-    /// yHeadRot)`), or in VR's QuestCraft mode where its hand's controller points, so a
-    /// shield guards where the arm holds it.
+    /// yHeadRot)`), or in VR's QuestCraft mode with the realistic shield where its hand's
+    /// controller points, so a shield guards where the arm holds it.
     fn blocking_view(&self, slot: usize) -> [f64; 2] {
         #[cfg(target_os = "android")]
-        if self.camera_entity().is_none() {
+        if self.camera_entity().is_none() && horizon_client_render::xr_settings::get().real_shield {
             let main = usize::from(!horizon_client_render::xr_settings::main_hand_left());
             let hand = if slot == OFFHAND_SLOT { 1 - main } else { main };
             if let Some(m) = horizon_client_render::android_runtime::xr_hand_matrices()[hand] {

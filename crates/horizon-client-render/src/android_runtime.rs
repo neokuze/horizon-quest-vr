@@ -517,7 +517,11 @@ pub fn xr_pad() -> PadState {
     // A bow in the main hand: the other hand's trigger (use), pulled at the bow, nocks and
     // draws for as long as it stays pulled; pulled away from the bow it does nothing. The
     // main trigger doesn't attack with a bow (it would break the grass aimed at).
-    if XR_BOW.load(Ordering::Relaxed) {
+    // Without the realistic bow, either trigger draws while held and shoots on letting go.
+    if XR_BOW.load(Ordering::Relaxed) && !crate::xr_settings::get().real_bow {
+        pad.triggers[0] = pad.triggers[0].max(pad.triggers[1]);
+        pad.triggers[1] = 0.0;
+    } else if XR_BOW.load(Ordering::Relaxed) {
         if pad.triggers[0] <= 0.3 {
             XR_NOCKED.store(false, Ordering::Relaxed);
         } else if !XR_NOCKED.load(Ordering::Relaxed) && xr_hands_close(NOCK_REACH) {

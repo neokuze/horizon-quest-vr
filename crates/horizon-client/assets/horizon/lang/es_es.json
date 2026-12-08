@@ -1065,5 +1065,9 @@
   "horizon.vr.guide": "Selector guía",
   "horizon.vr.guide.tooltip": "Una línea clara con borde oscuro alrededor del bloque al que apuntas, visible de día y de noche, y una caja dorada alrededor de la criatura a la que apuntas.",
   "horizon.vr.body_crouch": "Agacharse con el cuerpo",
-  "horizon.vr.body_crouch.tooltip": "Agacharte de verdad te agacha en el juego (y levanta el escudo), como el botón de agacharse. Desactívalo si juegas sentado."
+  "horizon.vr.body_crouch.tooltip": "Agacharte de verdad te agacha en el juego (y levanta el escudo), como el botón de agacharse. Desactívalo si juegas sentado.",
+  "horizon.vr.real_shield": "Escudo realista",
+  "horizon.vr.real_shield.tooltip": "Agacharte levanta el escudo y protege hacia donde lo pone tu brazo. Desactivado: se levanta con usar y protege hacia donde miras, como en el juego plano.",
+  "horizon.vr.real_bow": "Arco realista",
+  "horizon.vr.real_bow.tooltip": "Coloca la flecha con la otra mano junto al arco y tira de la cuerda hacia atrás. Desactivado: mantén un gatillo para tensar y suéltalo para disparar."
 }

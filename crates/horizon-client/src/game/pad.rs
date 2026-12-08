@@ -1214,9 +1214,12 @@ impl Game<'_> {
                 Source::Body,
             );
         }
-        // Sneaking raises a held shield (as Bedrock does): in the main hand, or in the off
+        // The realistic shield: sneaking raises a held shield (as Bedrock does): in the main hand, or in the off
         // hand behind an empty hand or a sword, whose use doesn't do something else first.
-        if xr::xr_controller_mode() && self.keys.held(Action::Sneak) {
+        if xr::xr_controller_mode()
+            && xr_settings::get().real_shield
+            && self.keys.held(Action::Sneak)
+        {
             let shield = |stack: Option<&horizon_client::items::ItemStack>| {
                 stack.is_some_and(|s| self.blocks_attacks(s).is_some())
             };

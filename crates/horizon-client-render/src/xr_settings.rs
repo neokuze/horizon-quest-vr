@@ -1,5 +1,6 @@
 //! VR's own settings (the Quest build, feature `vr`): the control mode, turning, the comfort
-//! vignette, the controllers' vibration, the guide selector and crouching with the body, kept in `horizon-vr.txt` and set on the pause
+//! vignette, the controllers' vibration, the guide selector and the realistic ways to play
+//! (crouching with the body, the shield, the bow), each of which can be turned off, kept in `horizon-vr.txt` and set on the pause
 //! menu's VR page. The main hand is the game's own setting (Skin Customization's Main Hand),
 //! which the page flips through [`request_main_hand_flip`].
 
@@ -30,6 +31,12 @@ pub struct Settings {
     pub guide: bool,
     /// Crouching for real (the head well under its standing height) sneaks, in QuestCraft mode.
     pub body_crouch: bool,
+    /// The realistic shield: sneaking raises it and it guards where the arm holds it (else
+    /// only use raises it, guarding where the head looks).
+    pub real_shield: bool,
+    /// The realistic bow: the other hand nocks at the bow and draws back (else either trigger
+    /// draws while held and shoots on letting go).
+    pub real_bow: bool,
 }
 
 impl Default for Settings {
@@ -41,6 +48,8 @@ impl Default for Settings {
             haptics: true,
             guide: true,
             body_crouch: true,
+            real_shield: true,
+            real_bow: true,
         }
     }
 }
@@ -52,6 +61,8 @@ static SETTINGS: Mutex<Settings> = Mutex::new(Settings {
     haptics: true,
     guide: true,
     body_crouch: true,
+    real_shield: true,
+    real_bow: true,
 });
 
 fn lock() -> MutexGuard<'static, Settings> {
@@ -91,13 +102,15 @@ pub fn take_main_hand_flip() -> bool {
 }
 
 const FILE: &str = "horizon-vr.txt";
-const KEYS: [&str; 6] = [
+const KEYS: [&str; 8] = [
     "vrMode",
     "vrTurn",
     "vrVignette",
     "vrHaptics",
     "vrGuide",
     "vrBodyCrouch",
+    "vrRealShield",
+    "vrRealBow",
 ];
 
 struct Lines;
@@ -136,6 +149,8 @@ impl Store for Lines {
             "vrHaptics" => s.haptics = flag(s.haptics),
             "vrGuide" => s.guide = flag(s.guide),
             "vrBodyCrouch" => s.body_crouch = flag(s.body_crouch),
+            "vrRealShield" => s.real_shield = flag(s.real_shield),
+            "vrRealBow" => s.real_bow = flag(s.real_bow),
             _ => {}
         }
     }
@@ -159,6 +174,8 @@ impl Store for Lines {
         line("vrHaptics", text(s.haptics));
         line("vrGuide", text(s.guide));
         line("vrBodyCrouch", text(s.body_crouch));
+        line("vrRealShield", text(s.real_shield));
+        line("vrRealBow", text(s.real_bow));
     }
     fn is_default(&self) -> bool {
         get() == Settings::default()
@@ -172,7 +189,7 @@ struct VrPage;
 
 static PAGE: VrPage = VrPage;
 
-const ROWS: [&str; 7] = [
+const ROWS: [&str; 9] = [
     "horizon.vr.mode",
     "horizon.vr.main_hand",
     "horizon.vr.turn",
@@ -180,6 +197,8 @@ const ROWS: [&str; 7] = [
     "horizon.vr.haptics",
     "horizon.vr.guide",
     "horizon.vr.body_crouch",
+    "horizon.vr.real_shield",
+    "horizon.vr.real_bow",
 ];
 
 impl Page for VrPage {
@@ -235,6 +254,14 @@ impl Page for VrPage {
                 label: ROWS[6],
                 on: s.body_crouch,
             },
+            Row::Toggle {
+                label: ROWS[7],
+                on: s.real_shield,
+            },
+            Row::Toggle {
+                label: ROWS[8],
+                on: s.real_bow,
+            },
         ]);
     }
     fn act(&self, row: usize, act: Act) {
@@ -257,11 +284,13 @@ impl Page for VrPage {
             4 => update(|s| s.haptics = !s.haptics),
             5 => update(|s| s.guide = !s.guide),
             6 => update(|s| s.body_crouch = !s.body_crouch),
+            7 => update(|s| s.real_shield = !s.real_shield),
+            8 => update(|s| s.real_bow = !s.real_bow),
             _ => {}
         }
     }
     fn tooltip(&self, row: usize) -> Option<Label> {
-        const TIPS: [&str; 7] = [
+        const TIPS: [&str; 9] = [
             "horizon.vr.mode.tooltip",
             "horizon.vr.main_hand.tooltip",
             "horizon.vr.turn.tooltip",
@@ -269,6 +298,8 @@ impl Page for VrPage {
             "horizon.vr.haptics.tooltip",
             "horizon.vr.guide.tooltip",
             "horizon.vr.body_crouch.tooltip",
+            "horizon.vr.real_shield.tooltip",
+            "horizon.vr.real_bow.tooltip",
         ];
         TIPS.get(row).map(|k| Label::Key(k))
     }
