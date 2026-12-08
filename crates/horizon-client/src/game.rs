@@ -3421,6 +3421,24 @@ impl Game<'_> {
         }
         Some((self.eye_position()?, pick_view_vector(self.yaw, self.pitch)))
     }
+    /// Where the player's arrows and bolts start: 0.1 under the eyes (`BowItem.shootProjectile`,
+    /// `CrossbowItem`), or in VR's QuestCraft mode the weapon's hand (as Vivecraft's server
+    /// does), so the shot leaves the bow and not the head.
+    pub(super) fn shot_origin(&self) -> Option<[f64; 3]> {
+        let eye = self.eye_position()?;
+        #[cfg(target_os = "android")]
+        if self.camera_entity().is_none()
+            && let Some(hand) = horizon_client_render::android_runtime::xr_main_hand_matrix()
+        {
+            let at = hand.w_axis;
+            return Some([
+                eye[0] + f64::from(at.x),
+                eye[1] + f64::from(at.y),
+                eye[2] + f64::from(at.z),
+            ]);
+        }
+        Some([eye[0], eye[1] - 0.1, eye[2]])
+    }
     /// Targeting follows a VR controller (QuestCraft mode), not the eyes.
     pub(super) fn xr_hand_aim(&self) -> bool {
         #[cfg(target_os = "android")]

@@ -358,9 +358,10 @@ impl Game<'_> {
                     critical: true,
                     effect,
                 };
+                let at = self.shot_origin().unwrap_or([eye[0], eye[1] - 0.1, eye[2]]);
                 let mut arrow = Projectile::new(
                     kind,
-                    Vec3::new(eye[0], eye[1] - 0.1, eye[2]),
+                    Vec3::new(at[0], at[1], at[2]),
                     Some(Who::Player),
                 );
                 if let Some(a) = arrow.arrow.as_mut() {

@@ -619,11 +619,11 @@ impl Game<'_> {
         };
         let arrow_slot = ammo.slot;
         let weapon = Some(stack.clone());
-        let Some(eye) = self.eye_position() else {
+        let Some(at) = self.shot_origin() else {
             return;
         };
         // BowItem.shootProjectile: shootFromRotation(power * 3, inaccuracy 1).
-        let p = Vec3::new(eye[0], eye[1] - 0.1, eye[2]);
+        let p = Vec3::new(at[0], at[1], at[2]);
         let ammo = ammo.stack;
         let (power_bonus, infinity) = self.bow_enchantments(&ammo.item);
         let effect = dispenser::tipped_effect(&ammo).or_else(|| {
@@ -678,7 +678,7 @@ impl Game<'_> {
         let feet = self
             .player
             .as_ref()
-            .map_or(eye, |pl| [pl.position.x, pl.position.y, pl.position.z]);
+            .map_or(at, |pl| [pl.position.x, pl.position.y, pl.position.z]);
         self.audio
             .play("minecraft:entity.arrow.shoot", Some(feet), 1.0, pitch);
         self.award_stat("used", "minecraft:bow", 1);
