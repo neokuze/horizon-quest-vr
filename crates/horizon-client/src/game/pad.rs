@@ -1202,6 +1202,17 @@ impl Game<'_> {
         } else if !backpack {
             IN_BACKPACK.store(false, Ordering::Relaxed);
         }
+        // Sneaking raises a held shield (as Bedrock does): in the main hand, or in the off
+        // hand behind an empty hand or a sword, whose use doesn't do something else first.
+        if xr::xr_controller_mode() && self.keys.held(Action::Sneak) {
+            let shield = |stack: Option<&horizon_client::items::ItemStack>| {
+                stack.is_some_and(|s| self.blocks_attacks(s).is_some())
+            };
+            let main_free = self.held().is_none_or(|s| s.item.ends_with("_sword"));
+            if shield(self.held()) || (main_free && shield(self.offhand.as_ref())) {
+                xr::xr_use_for(Duration::from_millis(150));
+            }
+        }
         self.xr_ranged();
     }
 

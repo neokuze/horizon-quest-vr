@@ -94,8 +94,7 @@ impl Game<'_> {
         let angle = match from {
             Some(src) => {
                 // calculateViewVector(0, yHeadRot) against the flattened direction.
-                let yaw = (-self.yaw).to_radians();
-                let view = [yaw.sin() as f64, yaw.cos() as f64];
+                let view = self.blocking_view(slot);
                 let (dx, dz) = (src[0] - p.position.x, src[2] - p.position.z);
                 let len = (dx * dx + dz * dz).sqrt();
                 let to = if len < 1.0e-4 {
@@ -132,6 +131,26 @@ impl Game<'_> {
             pierce,
             angle,
         })
+    }
+    /// The flattened way a raised blocking item faces: the head's (`calculateViewVector(0,
+    /// yHeadRot)`), or in VR's QuestCraft mode where its hand's controller points, so a
+    /// shield guards where the arm holds it.
+    fn blocking_view(&self, slot: usize) -> [f64; 2] {
+        #[cfg(target_os = "android")]
+        if self.camera_entity().is_none() {
+            let main = usize::from(!horizon_client_render::xr_settings::main_hand_left());
+            let hand = if slot == OFFHAND_SLOT { 1 - main } else { main };
+            if let Some(m) = horizon_client_render::android_runtime::xr_hand_matrices()[hand] {
+                let f = -m.z_axis.truncate();
+                let len = (f.x * f.x + f.z * f.z).sqrt();
+                // Not a controller pointed at the sky or the floor.
+                if len > 0.3 {
+                    return [f64::from(f.x / len), f64::from(f.z / len)];
+                }
+            }
+        }
+        let yaw = (-self.yaw).to_radians();
+        [yaw.sin() as f64, yaw.cos() as f64]
     }
     /// `LivingEntity.knockback` of the player by a mob event. A ram
     /// (`RamTarget.tick`) names its hit's damage: `applyItemBlocking` runs a
