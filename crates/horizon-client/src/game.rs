@@ -3379,11 +3379,16 @@ fn note_xr_muzzle(vertices: &[Vertex], forward: glam::Vec3) {
             (sum + glam::Vec3::from_array(v.pos), n + 1)
         });
     if count > 0 && forward != glam::Vec3::ZERO {
-        *XR_MUZZLE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some((sum / count as f32, std::time::Instant::now()));
+        set_xr_muzzle(sum / count as f32);
     }
+}
+
+/// Notes where the drawn weapon's shot leaves (from the eyes, the world's axes).
+#[cfg(target_os = "android")]
+fn set_xr_muzzle(at: glam::Vec3) {
+    *XR_MUZZLE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((at, std::time::Instant::now()));
 }
 
 /// [`note_xr_muzzle`]'s front, drawn within the last 200 ms.

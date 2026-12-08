@@ -3,6 +3,13 @@
 //! `first_person_arm`) and the rain and snow around the camera (`weather_geometry`).
 use super::*;
 
+/// The crossbow's sprite (`item/crossbow_*`, 16 pixels): the bolt lies from the stock's end
+/// at the bottom right to its tip near the top left, in the model's space (0 to 1, y up).
+#[cfg(target_os = "android")]
+const CROSSBOW_BOLT_TIP: glam::Vec3 = glam::Vec3::new(2.5 / 16.0, 13.5 / 16.0, 0.5);
+#[cfg(target_os = "android")]
+const CROSSBOW_BOLT_AXIS: glam::Vec3 = glam::Vec3::new(-1.0, 1.0, 0.0);
+
 impl Game<'_> {
     /// The cracks to draw and their stage sprite's atlas origin: our own mining and the
     /// other players' (`renderBlockDestroyAnimation`: within 32 blocks of the camera, the
@@ -516,6 +523,28 @@ impl Game<'_> {
             {
                 m = to_world * legacy;
             }
+            // VR: the crossbow held as a gun, its bolt along where the controller points (the
+            // flat view's pose holds it turned aside), and its shots from the bolt's tip.
+            #[cfg(target_os = "android")]
+            if hand == Hand::Main
+                && let Some(controller) = vr_controller
+                && &*stack.item == "minecraft:crossbow"
+                && let Some(layer) = state.layers.first()
+            {
+                let forward = (-controller.z_axis.truncate()).normalize_or_zero();
+                let model = m * layer.matrix;
+                let axis = model
+                    .transform_vector3(CROSSBOW_BOLT_AXIS)
+                    .normalize_or_zero();
+                if forward != glam::Vec3::ZERO && axis != glam::Vec3::ZERO {
+                    let grip = controller.w_axis.truncate();
+                    m = glam::Mat4::from_translation(grip)
+                        * glam::Mat4::from_quat(glam::Quat::from_rotation_arc(axis, forward))
+                        * glam::Mat4::from_translation(-grip)
+                        * m;
+                    super::set_xr_muzzle((m * layer.matrix).transform_point3(CROSSBOW_BOLT_TIP));
+                }
+            }
             runs.push((out.len() as u32, item_id));
             let light = self.world.light(
                 eye[0].floor() as i32,
@@ -534,7 +563,7 @@ impl Game<'_> {
             #[cfg(target_os = "android")]
             if hand == Hand::Main
                 && let Some(controller) = vr_controller
-                && matches!(&*stack.item, "minecraft:bow" | "minecraft:crossbow")
+                && &*stack.item == "minecraft:bow"
             {
                 super::note_xr_muzzle(&out[first..], (-controller.z_axis.truncate()).normalize_or_zero());
             }
