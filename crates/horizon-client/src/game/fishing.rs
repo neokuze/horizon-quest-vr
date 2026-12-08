@@ -1365,6 +1365,18 @@ impl Game<'_> {
         ));
         let feet = self.previous_position.lerp(p.position, alpha);
         let eye = glam::DVec3::new(feet.x, feet.y + f64::from(p.dimensions.eye_height), feet.z);
+        // VR's QuestCraft mode: from the rod's tip in the hand that holds it.
+        #[cfg(target_os = "android")]
+        if self.camera_entity().is_none() {
+            let index = usize::from(right_arm);
+            if let Some(controller) =
+                horizon_client_render::android_runtime::xr_hand_matrices()[index]
+            {
+                let tip = super::xr_rod_tip(index)
+                    .map_or(controller.w_axis.truncate(), |t| controller.transform_point3(t));
+                return Some(eye + tip.as_dvec3());
+            }
+        }
         if self.camera_type.first_person() {
             let fov = self.settings.fov as i32 as f32;
             // Camera.getNearPlane(fov).getPointOnPlane(invert * 0.525, -0.1).

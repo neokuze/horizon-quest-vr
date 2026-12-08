@@ -3391,6 +3391,52 @@ fn set_xr_muzzle(at: glam::Vec3) {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((at, std::time::Instant::now()));
 }
 
+/// VR: the tip of the fishing rod in each hand as last drawn, in its controller's space
+/// (index 0 the left hand), and when: where the line hangs from (`Game::rod_hand_position`).
+#[cfg(target_os = "android")]
+static XR_ROD_TIP: std::sync::Mutex<[Option<(glam::Vec3, std::time::Instant)>; 2]> =
+    std::sync::Mutex::new([None; 2]);
+
+/// Notes a drawn rod's tip: the middle of its vertices within 2 cm of the farthest from the
+/// controller's grip, kept in the controller's space so the line follows the hand each frame.
+#[cfg(target_os = "android")]
+fn note_xr_rod_tip(index: usize, vertices: &[Vertex], controller: glam::Mat4) {
+    let grip = controller.w_axis.truncate();
+    let reach = |v: &Vertex| glam::Vec3::from_array(v.pos).distance(grip);
+    let Some(far) = vertices.iter().map(reach).reduce(f32::max) else {
+        return;
+    };
+    let (sum, count) = vertices
+        .iter()
+        .filter(|v| reach(v) > far - 0.02)
+        .fold((glam::Vec3::ZERO, 0u32), |(sum, n), v| {
+            (sum + glam::Vec3::from_array(v.pos), n + 1)
+        });
+    if count == 0 {
+        return;
+    }
+    let local = controller.inverse().transform_point3(sum / count as f32);
+    if let Some(slot) = XR_ROD_TIP
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_mut(index)
+    {
+        *slot = Some((local, std::time::Instant::now()));
+    }
+}
+
+/// [`note_xr_rod_tip`]'s tip for a hand, drawn within the last 500 ms.
+#[cfg(target_os = "android")]
+fn xr_rod_tip(index: usize) -> Option<glam::Vec3> {
+    let tips = *XR_ROD_TIP
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    tips.get(index)
+        .copied()
+        .flatten()
+        .and_then(|(at, when)| (when.elapsed() < std::time::Duration::from_millis(500)).then_some(at))
+}
+
 /// [`note_xr_muzzle`]'s front, drawn within the last 200 ms.
 #[cfg(target_os = "android")]
 fn xr_muzzle() -> Option<glam::Vec3> {

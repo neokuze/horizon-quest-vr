@@ -567,6 +567,13 @@ impl Game<'_> {
             {
                 super::note_xr_muzzle(&out[first..], (-controller.z_axis.truncate()).normalize_or_zero());
             }
+            // VR: the fishing rod's tip as drawn, where its line hangs from.
+            #[cfg(target_os = "android")]
+            if let Some(controller) = vr_controller
+                && &*stack.item == "minecraft:fishing_rod"
+            {
+                super::note_xr_rod_tip(usize::from(!left), &out[first..], controller);
+            }
         }
         // The hand has its own submit storage, which never uses improved
         // transparency (`LevelRenderer` alone calls `setUseImprovedTransparency`):
