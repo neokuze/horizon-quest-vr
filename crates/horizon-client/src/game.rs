@@ -3358,6 +3358,43 @@ fn camera_rotation(camera_type: perspective::CameraType, yaw: f32, pitch: f32) -
         0.0,
     )
 }
+/// VR: the front of the bow or crossbow in the main hand as last drawn (from the eyes, the
+/// world's axes), and when.
+#[cfg(target_os = "android")]
+static XR_MUZZLE: std::sync::Mutex<Option<(glam::Vec3, std::time::Instant)>> =
+    std::sync::Mutex::new(None);
+
+/// Notes a drawn weapon's front: the middle of its vertices within 3 cm of its frontmost
+/// along `forward` (where it shoots), so the shot leaves the weapon's tip, not its grip.
+#[cfg(target_os = "android")]
+fn note_xr_muzzle(vertices: &[Vertex], forward: glam::Vec3) {
+    let along = |v: &Vertex| glam::Vec3::from_array(v.pos).dot(forward);
+    let Some(front) = vertices.iter().map(along).reduce(f32::max) else {
+        return;
+    };
+    let (sum, count) = vertices
+        .iter()
+        .filter(|v| along(v) > front - 0.03)
+        .fold((glam::Vec3::ZERO, 0u32), |(sum, n), v| {
+            (sum + glam::Vec3::from_array(v.pos), n + 1)
+        });
+    if count > 0 && forward != glam::Vec3::ZERO {
+        *XR_MUZZLE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((sum / count as f32, std::time::Instant::now()));
+    }
+}
+
+/// [`note_xr_muzzle`]'s front, drawn within the last 200 ms.
+#[cfg(target_os = "android")]
+fn xr_muzzle() -> Option<glam::Vec3> {
+    let muzzle = *XR_MUZZLE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    muzzle.and_then(|(at, when)| (when.elapsed() < std::time::Duration::from_millis(200)).then_some(at))
+}
+
 impl Game<'_> {
     /// `Level.canHaveWeather`, from the level's dimension type (sky light, no
     /// ceiling) and the End, which vanilla names by id. Every rain, thunder
@@ -3422,15 +3459,21 @@ impl Game<'_> {
         Some((self.eye_position()?, pick_view_vector(self.yaw, self.pitch)))
     }
     /// Where the player's arrows and bolts start: 0.1 under the eyes (`BowItem.shootProjectile`,
-    /// `CrossbowItem`), or in VR's QuestCraft mode the weapon's hand (as Vivecraft's server
-    /// does), so the shot leaves the bow and not the head.
+    /// `CrossbowItem`), or in VR's QuestCraft mode the weapon's front as drawn (else its hand),
+    /// so the shot leaves the bow or the crossbow and not the head.
     pub(super) fn shot_origin(&self) -> Option<[f64; 3]> {
         let eye = self.eye_position()?;
         #[cfg(target_os = "android")]
         if self.camera_entity().is_none()
             && let Some(hand) = horizon_client_render::android_runtime::xr_main_hand_matrix()
         {
-            let at = hand.w_axis;
+            let muzzle = xr_muzzle();
+            let at = muzzle.unwrap_or(hand.w_axis.truncate());
+            log::info!(
+                "Horizon VR shot: hand {:.2?} muzzle {:?}",
+                hand.w_axis.truncate().to_array(),
+                muzzle.map(|m| [m.x, m.y, m.z].map(|v| (v * 100.0).round() / 100.0))
+            );
             return Some([
                 eye[0] + f64::from(at.x),
                 eye[1] + f64::from(at.y),

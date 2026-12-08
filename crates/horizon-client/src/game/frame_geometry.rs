@@ -522,12 +522,22 @@ impl Game<'_> {
                 eye[1].floor() as i32,
                 eye[2].floor() as i32,
             );
+            let first = out.len();
             self.submit_item_world(
                 &state,
                 m,
                 block_entity_render::vertex_light(light),
                 &mut out,
             );
+            // VR: a bow's or crossbow's front as drawn, where its shots leave
+            // (`Game::shot_origin`).
+            #[cfg(target_os = "android")]
+            if hand == Hand::Main
+                && let Some(controller) = vr_controller
+                && matches!(&*stack.item, "minecraft:bow" | "minecraft:crossbow")
+            {
+                super::note_xr_muzzle(&out[first..], (-controller.z_axis.truncate()).normalize_or_zero());
+            }
         }
         // The hand has its own submit storage, which never uses improved
         // transparency (`LevelRenderer` alone calls `setUseImprovedTransparency`):
