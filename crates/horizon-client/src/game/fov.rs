@@ -106,6 +106,10 @@ impl Game<'_> {
         let eye = self.player.as_ref().map(|p| {
             if self.sleeping.is_some() {
                 0.2
+            } else if xr_body_crouch_eyes() && p.pose == horizon_client::pose::Pose::Crouching {
+                // VR: crouching for real already lowers the eyes with the head; the sneaking
+                // eye height (1.27 of 1.62) would lower them as much again.
+                p.dimensions.eye_height * (1.62 / 1.27)
             } else {
                 p.dimensions.eye_height
             }
@@ -291,5 +295,17 @@ mod tests {
         assert!(studio_draws_hand(false, true));
         assert!(!studio_draws_hand(true, true));
         assert!(!studio_draws_hand(false, false));
+    }
+}
+
+/// VR: the player crouches for real (`android_runtime::xr_body_crouched`).
+fn xr_body_crouch_eyes() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        horizon_client_render::android_runtime::xr_body_crouched()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        false
     }
 }

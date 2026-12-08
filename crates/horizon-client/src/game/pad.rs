@@ -1202,6 +1202,18 @@ impl Game<'_> {
         } else if !backpack {
             IN_BACKPACK.store(false, Ordering::Relaxed);
         }
+        // Crouching for real holds sneak, as the sneak button does.
+        static BODY_SNEAK: AtomicBool = AtomicBool::new(false);
+        let crouched = xr::xr_body_crouched();
+        if crouched != BODY_SNEAK.swap(crouched, Ordering::Relaxed) {
+            let _ = self.mapped_key(
+                KeyCode::ShiftLeft,
+                crouched,
+                false,
+                KeyCode::ShiftLeft,
+                Source::Body,
+            );
+        }
         // Sneaking raises a held shield (as Bedrock does): in the main hand, or in the off
         // hand behind an empty hand or a sword, whose use doesn't do something else first.
         if xr::xr_controller_mode() && self.keys.held(Action::Sneak) {

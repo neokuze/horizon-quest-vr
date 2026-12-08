@@ -310,6 +310,7 @@ impl Presenter {
                             let pitch = -f.y.clamp(-1.0, 1.0).asin().to_degrees();
                             crate::android_runtime::set_xr_head(Some([yaw, pitch]));
                             crate::android_runtime::set_xr_head_rotation([q.x, q.y, q.z, q.w]);
+                            crate::android_runtime::set_xr_head_height(p.y);
                         }
                         // The eyes turn with the body; the head's own turn is the pose's.
                         let body = crate::android_runtime::xr_body_yaw().unwrap_or(frame.yaw);

@@ -144,6 +144,51 @@ pub fn xr_feel(mining_ticks: Option<u32>, health: Option<f32>) {
 
 static XR_HEAD_ROTATION: Mutex<[f32; 4]> = Mutex::new([0.0, 0.0, 0.0, 1.0]);
 
+/// Crouching with the body: the head's height against the height it stands at.
+struct BodyCrouch {
+    /// The standing head height (the tracking space's y): the highest lately, sinking slowly
+    /// (5 cm a second standing, half a centimetre crouched) so a recentred or seated player
+    /// is measured again.
+    standing: Option<f32>,
+    crouched: bool,
+    at: Option<std::time::Instant>,
+}
+
+static XR_BODY_CROUCH: Mutex<BodyCrouch> = Mutex::new(BodyCrouch {
+    standing: None,
+    crouched: false,
+    at: None,
+});
+
+/// The head 30 cm under its standing height crouches; back within 20 cm stands.
+const CROUCH_DROP: f32 = 0.30;
+const STAND_DROP: f32 = 0.20;
+
+/// The headset's height in its space this frame (the eyes' y).
+pub fn set_xr_head_height(y: f32) {
+    let mut c = lock(&XR_BODY_CROUCH);
+    let now = std::time::Instant::now();
+    let dt = c.at.map_or(0.0, |t| now.duration_since(t).as_secs_f32().min(0.5));
+    c.at = Some(now);
+    let sink = if c.crouched { 0.005 } else { 0.05 };
+    let standing = c.standing.map_or(y, |h| (h - sink * dt).max(y));
+    c.standing = Some(standing);
+    let drop = standing - y;
+    c.crouched = if c.crouched {
+        drop > STAND_DROP
+    } else {
+        drop > CROUCH_DROP
+    };
+}
+
+/// The player crouches for real (QuestCraft mode, with the VR page's Crouch With Your Body).
+pub fn xr_body_crouched() -> bool {
+    xr_active()
+        && xr_controller_mode()
+        && crate::xr_settings::get().body_crouch
+        && lock(&XR_BODY_CROUCH).crouched
+}
+
 /// The headset's orientation (x, y, z, w) in its space this frame.
 pub fn set_xr_head_rotation(q: [f32; 4]) {
     *lock(&XR_HEAD_ROTATION) = q;

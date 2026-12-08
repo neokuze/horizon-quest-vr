@@ -1245,5 +1245,7 @@
   "horizon.vr.haptics": "Vibration",
   "horizon.vr.haptics.tooltip": "The controllers vibrate when you hit, mine and take damage.",
   "horizon.vr.guide": "Guide Selector",
-  "horizon.vr.guide.tooltip": "A bright line on a dark rim around the block you aim at, seen by day and by night, and a gold box around the creature you aim at."
+  "horizon.vr.guide.tooltip": "A bright line on a dark rim around the block you aim at, seen by day and by night, and a gold box around the creature you aim at.",
+  "horizon.vr.body_crouch": "Crouch With Your Body",
+  "horizon.vr.body_crouch.tooltip": "Crouching for real sneaks (and raises a held shield), as the sneak button does. Turn it off to play seated."
 }
