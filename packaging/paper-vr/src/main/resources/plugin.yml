@@ -1,0 +1,6 @@
+name: HorizonVR
+version: '${version}'
+main: dev.horizonlab.horizonvr.HorizonVrPlugin
+api-version: '26.3'
+description: Shows Horizon Quest VR players' head and hands to everyone (vivecraft:data relay).
+website: https://github.com/neokuze/horizon-quest-vr

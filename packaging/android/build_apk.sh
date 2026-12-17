@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Builds target/android/horizon.apk (arm64-v8a and armeabi-v7a; HORIZON_ABIS picks; HORIZON_VR=1 builds Quest/OpenXR VR). Signed with $HORIZON_KEYSTORE if set, else the debug key. See ANDROID.md.
+# Builds target/android/horizon.apk (arm64-v8a and armeabi-v7a; HORIZON_ABIS picks; HORIZON_VR=1 builds Quest/OpenXR VR;
+# HORIZON_PACKAGE renames the app, HORIZON_VERSION_CODE/HORIZON_VERSION_NAME set its version, HORIZON_EXPORTERS_ZIP
+# packages a prebuilt exporter bundle). Signed with $HORIZON_KEYSTORE if set, else the debug key. See ANDROID.md.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 : "${ANDROID_HOME:?set ANDROID_HOME to the Android SDK}"
@@ -137,7 +139,11 @@ ET.indent(tree, space="    ")
 tree.write(sys.argv[2], encoding="utf-8", xml_declaration=True)
 PYMANIFEST
 fi
-if [[ " $ABIS " == *" arm64-v8a "* ]]; then
+if [[ " $ABIS " == *" arm64-v8a "* ]] && [ -n "${HORIZON_EXPORTERS_ZIP:-}" ]; then
+  # CI has no pinned jars: a bundle compiled before (only Horizon's classes, their manifest
+  # and sources; packaging/android/prebuilt/README.md).
+  cp "$HORIZON_EXPORTERS_ZIP" "$OUT/horizon-exporters.zip"
+elif [[ " $ABIS " == *" arm64-v8a "* ]]; then
   # The exporters compile on the host against local pinned jars. Package only Horizon's
   # classes, their manifest and the sources used to verify the bundle key.
   cargo build --release --locked -p horizon-prepare --bin horizon-prepare
@@ -186,7 +192,20 @@ rm -rf "$OUT/java" && mkdir -p "$OUT/java/classes"
 "$BT/d8" --min-api 26 --lib "$PLATFORM" --output "$OUT/java" $(find "$OUT/java/classes" -name '*.class')
 rm -rf "$OUT/res" && mkdir -p "$OUT/res"
 "$BT/aapt2" compile --dir packaging/android/res -o "$OUT/res/res.zip"
-"$BT/aapt2" link -o "$OUT/unaligned.apk" --manifest "$MANIFEST" -I "$PLATFORM" \
+# HORIZON_PACKAGE: another application id (Horizon Quest's releases), its providers renamed with it,
+# so it installs beside Horizon.
+LINK_FLAGS=()
+if [ -n "${HORIZON_PACKAGE:-}" ]; then
+  sed "s/android:authorities=\"dev\.horizonlab\.horizon\./android:authorities=\"$HORIZON_PACKAGE./g" \
+    "$MANIFEST" > "$OUT/AndroidManifest.renamed.xml"
+  MANIFEST="$OUT/AndroidManifest.renamed.xml"
+  LINK_FLAGS+=(--rename-manifest-package "$HORIZON_PACKAGE")
+fi
+# HORIZON_VERSION_CODE: the release's versionCode (Android installs only a higher one over it).
+[ -z "${HORIZON_VERSION_CODE:-}" ] || LINK_FLAGS+=(--version-code "$HORIZON_VERSION_CODE")
+[ -z "${HORIZON_VERSION_NAME:-}" ] || LINK_FLAGS+=(--version-name "$HORIZON_VERSION_NAME")
+[ -z "${HORIZON_VERSION_CODE:-}${HORIZON_VERSION_NAME:-}" ] || LINK_FLAGS+=(--replace-version)
+"$BT/aapt2" link -o "$OUT/unaligned.apk" --manifest "$MANIFEST" -I "$PLATFORM" ${LINK_FLAGS[@]+"${LINK_FLAGS[@]}"} \
   --min-sdk-version 26 --target-sdk-version 35 -A packaging/android/assets "$OUT/res/res.zip"
 python3 - "$OUT" "$VR" $ABIS <<'PY'
 import pathlib, sys, zipfile

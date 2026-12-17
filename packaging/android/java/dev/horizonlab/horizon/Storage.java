@@ -37,8 +37,10 @@ final class Storage {
         return dir;
     }
 
-    static File sharedDir() {
-        return new File(Environment.getExternalStorageDirectory(), "Horizon");
+    /** "Horizon" in the storage's root; a renamed build (Horizon Quest) gets its own folder beside it. */
+    static File sharedDir(Context c) {
+        String name = "dev.horizonlab.horizon".equals(c.getPackageName()) ? "Horizon" : "HorizonQuest";
+        return new File(Environment.getExternalStorageDirectory(), name);
     }
 
     /** All-files access (Android 11+), or the storage permission before it. */

@@ -720,7 +720,7 @@ public class ProfileActivity extends Activity implements View.OnClickListener {
     }
 
     private void moveToShared() {
-        File to = Storage.sharedDir();
+        File to = Storage.sharedDir(this);
         if (!Storage.usable(to)) {
             message.setTextColor(Ui.WARN);
             message.setText(Ui.t("Не удалось создать ", "Could not create ") + to);

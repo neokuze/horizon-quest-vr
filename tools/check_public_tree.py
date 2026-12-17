@@ -33,6 +33,9 @@ def prohibited(path):
     # The Android app's own Java (activities, services, tests), not game code.
     if parsed.suffix == ".java" and path.startswith(("packaging/android/java/dev/horizonlab/", "packaging/android/tests/")):
         return False
+    # Horizon Quest's own Paper plugin (the VR relay), not game code.
+    if parsed.suffix == ".java" and path.startswith("packaging/paper-vr/src/main/java/dev/horizonlab/"):
+        return False
     return (
         bool(parsed.parts and parsed.parts[0] in PRIVATE_ROOTS)
         or parsed.suffix.lower() in PRIVATE_EXTENSIONS

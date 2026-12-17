@@ -1,0 +1,225 @@
+name: quest release
+# Horizon Quest's releases: a tag vX.Y.Z (on the vr branch) builds the Quest APK, the Horizon server with the VR
+# relay (Linux x86_64 and arm64) and the HorizonVR Paper plugin, then publishes them. Versions before 0.9.9 are
+# pre-releases; 0.9.9 and later are releases.
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: An existing tag to (re)build, e.g. v0.0.1
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: quest-release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      version: ${{ steps.v.outputs.version }}
+      code: ${{ steps.v.outputs.code }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - id: v
+        shell: bash
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || { echo "::error::not a vX.Y.Z tag: $TAG"; exit 1; }
+          major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
+          version="$major.$minor.$patch"
+          # Android installs an update only over a lower versionCode: 0.0.1 is 1, 1.2.3 is 10203.
+          code=$((major * 10000 + minor * 100 + patch))
+          # Before 0.9.9: a pre-release.
+          if [ "$(printf '%s\n%s\n' "$version" 0.9.9 | sort -V | head -1)" = 0.9.9 ]; then pre=false; else pre=true; fi
+          {
+            echo "tag=$TAG"
+            echo "version=$version"
+            echo "code=$code"
+            echo "prerelease=$pre"
+          } >> "$GITHUB_OUTPUT"
+          echo "$TAG: version $version, versionCode $code, pre-release $pre"
+
+  apk:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: quest-apk
+      - name: Android SDK and NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          cargo install --locked cargo-ndk
+      - name: Keystore
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.QUEST_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          [ -n "$KEYSTORE_B64" ] || { echo "::error::the QUEST_KEYSTORE_B64 secret is missing"; exit 1; }
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+      - name: Build the Quest APK
+        shell: bash
+        env:
+          PROFILE: release
+          HORIZON_VR: '1'
+          HORIZON_ABIS: arm64-v8a
+          HORIZON_PACKAGE: dev.horizonlab.horizon.quest
+          HORIZON_VERSION: ${{ needs.version.outputs.version }}
+          HORIZON_VERSION_NAME: ${{ needs.version.outputs.version }}
+          HORIZON_VERSION_CODE: ${{ needs.version.outputs.code }}
+          HORIZON_EXPORTERS_ZIP: packaging/android/prebuilt/horizon-exporters.zip
+          HORIZON_KEYSTORE: ${{ runner.temp }}/release.jks
+          HORIZON_KEYSTORE_PASS: ${{ secrets.QUEST_KEYSTORE_PASS }}
+          HORIZON_KEY_ALIAS: horizonquest
+        run: |
+          set -euo pipefail
+          ./packaging/android/build_apk.sh
+          mkdir -p dist
+          cp target/android/horizon.apk "dist/HorizonQuest-${{ needs.version.outputs.version }}.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging dist/*.apk | head -1
+      - name: Remove the keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  server:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest supported Ubuntu, so the programs run on older glibc too.
+          - arch: x86_64
+            os: ubuntu-22.04
+          - arch: arm64
+            os: ubuntu-22.04-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: quest-server-${{ matrix.arch }}
+      - name: Build the server
+        shell: bash
+        env:
+          HORIZON_VERSION: ${{ needs.version.outputs.version }}
+          # The desktop crate forbids unsafe code; the mod loaders it builds for the game hold some.
+          RUSTFLAGS: --cap-lints=warn
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq pkg-config > /dev/null
+          # The server build of the game (no sound, no controllers) as horizon-engine, and its supervisor.
+          cargo build --release --locked -p horizon-client --no-default-features --bin horizon-client
+          cargo build --release --locked -p horizon-server --bin horizon-server
+          dir="horizon-quest-server-${{ needs.version.outputs.version }}-linux-${{ matrix.arch }}"
+          mkdir -p "$dir" dist
+          cp target/release/horizon-client "$dir/horizon-engine"
+          cp target/release/horizon-server "$dir/"
+          cp packaging/server/QUEST-SERVER.md "$dir/README.md"
+          tar -czf "dist/$dir.tar.gz" "$dir"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  paper:
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.9.4'
+      - name: Build the HorizonVR plugin
+        working-directory: packaging/paper-vr
+        run: |
+          gradle build --no-daemon -PpluginVersion=${{ needs.version.outputs.version }}
+          mkdir -p ../../dist && cp build/libs/HorizonVR-*.jar ../../dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paper
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [version, apk, server, paper]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          sed "s/{{VERSION}}/$VERSION/g" ../packaging/quest-release-notes.md > ../notes.md
+          flags=(--title "Horizon Quest $VERSION" --notes-file ../notes.md --verify-tag)
+          if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); else flags+=(--latest); fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber ./*
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" "${flags[@]}" ./*
+          fi

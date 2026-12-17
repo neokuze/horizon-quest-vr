@@ -33,7 +33,10 @@ import java.util.zip.ZipOutputStream;
 final class LogShare {
     private LogShare() {}
 
-    static final String AUTHORITY = "dev.horizonlab.horizon.logs";
+    /** The logs provider: the app's package (a renamed build has its own) plus ".logs". */
+    static String authority(android.content.Context c) {
+        return c.getPackageName() + ".logs";
+    }
 
     static File build(Activity a) throws Exception {
         File home = Storage.home(a);
@@ -101,7 +104,7 @@ final class LogShare {
     /** Opens the system share sheet with the zip. */
     static void share(Activity a) throws Exception {
         File zip = build(a);
-        Uri uri = Uri.parse("content://" + AUTHORITY + "/" + zip.getName());
+        Uri uri = Uri.parse("content://" + authority(a) + "/" + zip.getName());
         Intent send = new Intent(Intent.ACTION_SEND);
         send.setType("application/zip");
         send.putExtra(Intent.EXTRA_STREAM, uri);
