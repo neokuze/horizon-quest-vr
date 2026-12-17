@@ -70,6 +70,17 @@ struct Guest {
     height: f32,
 }
 
+/// Testing the relay without a headset: `HORIZON_VIVECRAFT_FAKE_POSE=1` makes this window a VR
+/// player whose head looks ahead and whose hands are raised above it.
+fn test_vr_pose() -> Option<(glam::Quat, [Option<glam::Mat4>; 2])> {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("HORIZON_VIVECRAFT_FAKE_POSE").is_some_and(|v| v == "1")) {
+        return None;
+    }
+    let hand = |x: f32| Some(glam::Mat4::from_translation(glam::Vec3::new(x, 0.45, 0.1)));
+    Some((glam::Quat::IDENTITY, [hand(-0.3), hand(0.3)]))
+}
+
 /// A pose: where from the feet, then the orientation (w, x, y, z).
 fn pose(w: &mut Writer, at: glam::Vec3, rotation: glam::Quat) {
     for v in [
@@ -106,7 +117,8 @@ impl Game<'_> {
         if self.remote.is_none() || self.integrated.is_some() || self.player.is_none() {
             return;
         }
-        let vr_pose = horizon_client_render::android_runtime::xr_world_pose();
+        let vr_pose =
+            horizon_client_render::android_runtime::xr_world_pose().or_else(test_vr_pose);
         let vr = vr_pose.is_some();
         if !self.vivecraft.hello_sent {
             self.vivecraft.hello_sent = true;
@@ -189,7 +201,9 @@ impl Game<'_> {
                 let Some(relayed) = read_state(&mut r) else {
                     return;
                 };
-                self.vivecraft.players.insert(uuid, relayed);
+                if self.vivecraft.players.insert(uuid, relayed).is_none() {
+                    log::info!("Vivecraft: a VR player's pose arrived ({uuid:032x})");
+                }
             }
             id::IS_VR_ACTIVE => {
                 if let (Ok(false), Ok(uuid)) = (r.bool(), r.uuid()) {
