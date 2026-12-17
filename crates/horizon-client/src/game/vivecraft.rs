@@ -6,15 +6,20 @@
 //! no Vivecraft code.
 
 use super::Game;
+use super::lan::LanHost;
 use horizon_protocol::buf::{Reader, Writer};
 use horizon_protocol::packets::configuration::CustomPayload;
-use horizon_protocol::packets::play::Serverbound as S;
+use horizon_protocol::packets::play::{Clientbound as C, Serverbound as S};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 pub(super) const CHANNEL: &str = "vivecraft:data";
 /// What this client says it is, before ` VR` or ` NONVR` (no spaces in it).
 const VERSION: &str = "Horizon-26.3-vr";
+/// What a Horizon server says it is.
+const SERVER_VERSION: &str = "Horizon-26.3-server";
+/// The largest player state relayed: a head, two hands and a few full-body trackers.
+const MAX_STATE: usize = 1024;
 /// The network versions this client speaks: only the first after the legacy one (a whole
 /// player state in one packet, switching VR on and off), whose packets it knows.
 const PROTOCOL: i32 = 0;
@@ -53,6 +58,16 @@ pub(super) struct Vivecraft {
     /// VR as last told.
     vr_told: Option<bool>,
     players: HashMap<u128, Relayed>,
+    /// Hosting (a dedicated server or Open to LAN): the guests that spoke the channel, by
+    /// connection.
+    guests: HashMap<u32, Guest>,
+}
+
+/// A guest on the channel, as the server keeps it to relay its pose.
+struct Guest {
+    vr: bool,
+    world_scale: f32,
+    height: f32,
 }
 
 /// A pose: where from the feet, then the orientation (w, x, y, z).
@@ -234,4 +249,113 @@ fn read_state(r: &mut Reader) -> Option<Relayed> {
         left_handed,
         at: Instant::now(),
     })
+}
+
+impl Game<'_> {
+    /// Hosting: a guest's payload on `vivecraft:data`. A hello is answered (so the guest sends
+    /// its VR data), and a VR guest's pose goes to the other guests on the channel in its level
+    /// as an uber packet, its scales after it, as Vivecraft's server plugin relays them.
+    pub(super) fn guest_vivecraft(&mut self, host: &mut LanHost, conn: u32, data: &[u8]) {
+        let Some(guest) = host.hub.guest(conn) else {
+            return;
+        };
+        self.vivecraft
+            .guests
+            .retain(|c, _| host.hub.guests.iter().any(|g| g.conn == *c));
+        let mut r = Reader::new(data);
+        let Ok(payload) = r.u8() else {
+            return;
+        };
+        let reply = |payload: Vec<u8>| {
+            guest.send(&C::CustomPayload(CustomPayload {
+                channel: CHANNEL.into(),
+                data: payload,
+            }));
+        };
+        match payload {
+            id::VERSION => {
+                let hello = String::from_utf8_lossy(r.bytes(r.remaining()).unwrap_or_default());
+                let vr = hello.lines().next().is_some_and(|l| l.ends_with(" VR"));
+                log::info!("Vivecraft: {} joined with {:?}", guest.name, hello.lines().next());
+                self.vivecraft.guests.insert(
+                    conn,
+                    Guest {
+                        vr,
+                        world_scale: 1.0,
+                        height: 1.0,
+                    },
+                );
+                let mut w = Writer::new();
+                w.u8(id::VERSION);
+                w.bytes(SERVER_VERSION.as_bytes());
+                reply(w.data);
+                let mut w = Writer::new();
+                w.u8(id::NETWORK_VERSION);
+                w.u8(PROTOCOL as u8);
+                reply(w.data);
+                reply(vec![id::REQUEST_DATA]);
+            }
+            id::IS_VR_ACTIVE => {
+                let Ok(vr) = r.bool() else { return };
+                if let Some(g) = self.vivecraft.guests.get_mut(&conn) {
+                    g.vr = vr;
+                }
+                if !vr {
+                    let mut w = Writer::new();
+                    w.u8(id::IS_VR_ACTIVE);
+                    w.bool(false);
+                    w.uuid(guest.uuid);
+                    self.vivecraft_relay(host, conn, w.data);
+                }
+            }
+            id::WORLD_SCALE | id::HEIGHT => {
+                let (Ok(v), Some(g)) = (r.f32(), self.vivecraft.guests.get_mut(&conn)) else {
+                    return;
+                };
+                if v.is_finite() && v > 0.0 {
+                    if payload == id::WORLD_SCALE {
+                        g.world_scale = v;
+                    } else {
+                        g.height = v;
+                    }
+                }
+            }
+            id::PLAYER_STATE => {
+                let Some(g) = self.vivecraft.guests.get(&conn).filter(|g| g.vr) else {
+                    return;
+                };
+                let state = &data[1..];
+                // Only a state that reads whole goes on.
+                if state.len() > MAX_STATE || read_state(&mut Reader::new(state)).is_none() {
+                    return;
+                }
+                let mut w = Writer::new();
+                w.u8(id::UBER);
+                w.uuid(guest.uuid);
+                w.bytes(state);
+                w.f32(g.world_scale);
+                w.f32(g.height);
+                self.vivecraft_relay(host, conn, w.data);
+            }
+            _ => {}
+        }
+    }
+
+    /// Sends `data` on the channel to every other guest in `from`'s level that registered it.
+    fn vivecraft_relay(&self, host: &LanHost, from: u32, data: Vec<u8>) {
+        let Some(sender) = host.hub.guest(from) else {
+            return;
+        };
+        let packet = C::CustomPayload(CustomPayload {
+            channel: CHANNEL.into(),
+            data,
+        });
+        for g in host.hub.guests.iter().filter(|g| {
+            g.conn != from
+                && g.dimension == sender.dimension
+                && g.channels.iter().any(|c| c == CHANNEL)
+        }) {
+            g.send(&packet);
+        }
+    }
 }

@@ -11,6 +11,7 @@ pub(super) fn horizon_channel(channel: &str) -> bool {
         horizon_client::lod_net::CHANNEL,
         horizon_client::perf_net::CHANNEL,
         horizon_client::lan::recipes::TRANSFER_CHANNEL,
+        super::super::vivecraft::CHANNEL,
     ]
     .contains(&channel)
 }

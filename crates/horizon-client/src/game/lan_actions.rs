@@ -2812,6 +2812,9 @@ impl Game<'_> {
             S::CustomPayload(p) if p.channel == horizon_client::perf_net::CHANNEL => {
                 self.guest_perf(host, conn, &p.data)
             }
+            S::CustomPayload(p) if p.channel == super::vivecraft::CHANNEL => {
+                self.guest_vivecraft(host, conn, &p.data)
+            }
             S::CustomPayload(p) if p.channel == horizon_client::lan::recipes::TRANSFER_CHANNEL => {
                 self.guest_recipe_transfer(host, conn, &p.data);
             }
@@ -6790,6 +6793,7 @@ mod horizon_channel_tests {
         assert!(horizon_channel(horizon_protocol::mod_net::CHANNEL));
         assert!(horizon_channel(horizon_client::lod_net::CHANNEL));
         assert!(horizon_channel(horizon_client::perf_net::CHANNEL));
+        assert!(horizon_channel(super::super::vivecraft::CHANNEL));
         assert!(!horizon_channel("mymod:hello"));
         assert!(!horizon_channel("minecraft:brand"));
     }
