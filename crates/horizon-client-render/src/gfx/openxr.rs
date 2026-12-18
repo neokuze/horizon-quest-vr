@@ -174,6 +174,11 @@ impl Presenter {
         if main == 0 {
             controllers.triggers.swap(0, 1);
         }
+        // The right stick turned off: it neither turns nor clicks (the body turns the player).
+        if !settings.right_stick {
+            controllers.right_stick = [0.0; 2];
+            controllers.stick_clicks[1] = false;
+        }
         // Snap turning: a push of the right stick turns the body one step; it comes back to
         // the middle before the next.
         if let crate::xr_settings::Turn::Snap(step) = settings.turn {

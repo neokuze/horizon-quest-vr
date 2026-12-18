@@ -1251,5 +1251,7 @@
   "horizon.vr.real_shield": "Realistic Shield",
   "horizon.vr.real_shield.tooltip": "Crouching raises a held shield, and it guards where your arm holds it. Off: use raises it and it guards where you look, as in the flat game.",
   "horizon.vr.real_bow": "Realistic Bow",
-  "horizon.vr.real_bow.tooltip": "Nock with your other hand at the bow and draw the string back. Off: hold a trigger to draw and let go to shoot."
+  "horizon.vr.real_bow.tooltip": "Nock with your other hand at the bow and draw the string back. Off: hold a trigger to draw and let go to shoot.",
+  "horizon.vr.right_stick": "Right Stick",
+  "horizon.vr.right_stick.tooltip": "The right stick turns you. Off: it does nothing, so a bump can't turn you; turn with your body."
 }

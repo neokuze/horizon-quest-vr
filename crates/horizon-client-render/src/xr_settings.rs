@@ -37,6 +37,8 @@ pub struct Settings {
     /// The realistic bow: the other hand nocks at the bow and draws back (else either trigger
     /// draws while held and shoots on letting go).
     pub real_bow: bool,
+    /// The right stick turns (and looks); off, it does nothing, for playing turned with the body.
+    pub right_stick: bool,
 }
 
 impl Default for Settings {
@@ -50,6 +52,7 @@ impl Default for Settings {
             body_crouch: true,
             real_shield: true,
             real_bow: true,
+            right_stick: true,
         }
     }
 }
@@ -63,6 +66,7 @@ static SETTINGS: Mutex<Settings> = Mutex::new(Settings {
     body_crouch: true,
     real_shield: true,
     real_bow: true,
+    right_stick: true,
 });
 
 fn lock() -> MutexGuard<'static, Settings> {
@@ -102,7 +106,7 @@ pub fn take_main_hand_flip() -> bool {
 }
 
 const FILE: &str = "horizon-vr.txt";
-const KEYS: [&str; 8] = [
+const KEYS: [&str; 9] = [
     "vrMode",
     "vrTurn",
     "vrVignette",
@@ -111,6 +115,7 @@ const KEYS: [&str; 8] = [
     "vrBodyCrouch",
     "vrRealShield",
     "vrRealBow",
+    "vrRightStick",
 ];
 
 struct Lines;
@@ -151,6 +156,7 @@ impl Store for Lines {
             "vrBodyCrouch" => s.body_crouch = flag(s.body_crouch),
             "vrRealShield" => s.real_shield = flag(s.real_shield),
             "vrRealBow" => s.real_bow = flag(s.real_bow),
+            "vrRightStick" => s.right_stick = flag(s.right_stick),
             _ => {}
         }
     }
@@ -176,6 +182,7 @@ impl Store for Lines {
         line("vrBodyCrouch", text(s.body_crouch));
         line("vrRealShield", text(s.real_shield));
         line("vrRealBow", text(s.real_bow));
+        line("vrRightStick", text(s.right_stick));
     }
     fn is_default(&self) -> bool {
         get() == Settings::default()
@@ -189,7 +196,7 @@ struct VrPage;
 
 static PAGE: VrPage = VrPage;
 
-const ROWS: [&str; 9] = [
+const ROWS: [&str; 10] = [
     "horizon.vr.mode",
     "horizon.vr.main_hand",
     "horizon.vr.turn",
@@ -199,6 +206,7 @@ const ROWS: [&str; 9] = [
     "horizon.vr.body_crouch",
     "horizon.vr.real_shield",
     "horizon.vr.real_bow",
+    "horizon.vr.right_stick",
 ];
 
 impl Page for VrPage {
@@ -262,6 +270,10 @@ impl Page for VrPage {
                 label: ROWS[8],
                 on: s.real_bow,
             },
+            Row::Toggle {
+                label: ROWS[9],
+                on: s.right_stick,
+            },
         ]);
     }
     fn act(&self, row: usize, act: Act) {
@@ -286,11 +298,12 @@ impl Page for VrPage {
             6 => update(|s| s.body_crouch = !s.body_crouch),
             7 => update(|s| s.real_shield = !s.real_shield),
             8 => update(|s| s.real_bow = !s.real_bow),
+            9 => update(|s| s.right_stick = !s.right_stick),
             _ => {}
         }
     }
     fn tooltip(&self, row: usize) -> Option<Label> {
-        const TIPS: [&str; 9] = [
+        const TIPS: [&str; 10] = [
             "horizon.vr.mode.tooltip",
             "horizon.vr.main_hand.tooltip",
             "horizon.vr.turn.tooltip",
@@ -300,6 +313,7 @@ impl Page for VrPage {
             "horizon.vr.body_crouch.tooltip",
             "horizon.vr.real_shield.tooltip",
             "horizon.vr.real_bow.tooltip",
+            "horizon.vr.right_stick.tooltip",
         ];
         TIPS.get(row).map(|k| Label::Key(k))
     }

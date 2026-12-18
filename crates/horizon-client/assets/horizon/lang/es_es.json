@@ -1069,5 +1069,7 @@
   "horizon.vr.real_shield": "Escudo realista",
   "horizon.vr.real_shield.tooltip": "Agacharte levanta el escudo y protege hacia donde lo pone tu brazo. Desactivado: se levanta con usar y protege hacia donde miras, como en el juego plano.",
   "horizon.vr.real_bow": "Arco realista",
-  "horizon.vr.real_bow.tooltip": "Coloca la flecha con la otra mano junto al arco y tira de la cuerda hacia atrás. Desactivado: mantén un gatillo para tensar y suéltalo para disparar."
+  "horizon.vr.real_bow.tooltip": "Coloca la flecha con la otra mano junto al arco y tira de la cuerda hacia atrás. Desactivado: mantén un gatillo para tensar y suéltalo para disparar.",
+  "horizon.vr.right_stick": "Joystick derecho",
+  "horizon.vr.right_stick.tooltip": "El joystick derecho te gira. Desactivado: no hace nada y un roce no te gira; gira con el cuerpo."
 }
