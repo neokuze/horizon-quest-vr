@@ -310,6 +310,9 @@ impl Game<'_> {
             // (vanilla holds it about 0.56 aside, 0.52 down and 0.72 ahead; the arm reaches
             // another 0.3 or so past where it starts).
             let vr_controller = vr_hands[usize::from(!left)];
+            // VR: the controller is the swing; vanilla's swing animation on top of it turns
+            // the tool in the hand at every dig tick.
+            let attack = if vr_controller.is_some() { 0.0 } else { attack };
             // The held item at the controller, smaller than in the flat view and by its kind
             // (as Vivecraft does): weapons and tools at full hand size, blocks and other items
             // smaller, scaled about the hand.

@@ -359,24 +359,30 @@ pub fn xr_hand_matrices_any(any_mode: bool) -> [Option<glam::Mat4>; 2] {
     })
 }
 
-static XR_SWING: LazyLock<Mutex<Swing>> = LazyLock::new(Mutex::default);
+static XR_SWING: LazyLock<Mutex<[Swing; 2]>> = LazyLock::new(Mutex::default);
 
-/// Vivecraft's swing: the tool's tip (30 cm out of the right controller) and how fast it went
-/// over the last third of a second; a smack is faster than 2.5 m/s.
+/// Vivecraft's swing, per hand (left, right): the tool's tip (30 cm out of the controller) and
+/// how fast it went over the last third of a second; a smack is faster than 2.5 m/s.
 #[derive(Default)]
 struct Swing {
     tips: std::collections::VecDeque<(std::time::Instant, glam::Vec3)>,
     fast: bool,
     pending: bool,
-    attack_until: Option<std::time::Instant>,
 }
 
-/// The right controller's tool tip this frame (the headset's space, metres).
-pub fn add_xr_swing_tip(tip: Option<glam::Vec3>) {
-    let mut s = lock(&XR_SWING);
+/// The hand (0 left, 1 right) whose smack reached something, and until when it attacks.
+static XR_STRIKE_HAND: Mutex<Option<(usize, std::time::Instant)>> = Mutex::new(None);
+
+/// A controller's tool tip this frame (the headset's space, metres); `None` when it doesn't
+/// swing (not tracked, or not a hand that swings).
+pub fn add_xr_swing_tip(hand: usize, tip: Option<glam::Vec3>) {
+    let mut hands = lock(&XR_SWING);
+    let s = &mut hands[hand];
     let now = std::time::Instant::now();
     let Some(tip) = tip else {
         s.tips.clear();
+        s.fast = false;
+        s.pending = false;
         return;
     };
     s.tips.push_back((now, tip));
@@ -404,14 +410,43 @@ pub fn add_xr_swing_tip(tip: Option<glam::Vec3>) {
     s.fast = fast;
 }
 
-/// A smack started since the last call.
-pub fn take_xr_swing() -> bool {
-    std::mem::take(&mut lock(&XR_SWING).pending)
+/// The hand (0 left, 1 right) whose smack started since the last call, the main hand first.
+pub fn take_xr_swing() -> Option<usize> {
+    let main = usize::from(!crate::xr_settings::main_hand_left());
+    let mut hands = lock(&XR_SWING);
+    [main, 1 - main]
+        .into_iter()
+        .find(|&h| std::mem::take(&mut hands[h].pending))
 }
 
-/// The smack reached something: attack (the right trigger) for a moment.
-pub fn xr_attack_for(duration: std::time::Duration) {
-    lock(&XR_SWING).attack_until = Some(std::time::Instant::now() + duration);
+/// The smack of `hand` reached something: attack (the right trigger) for a moment, aimed from
+/// that hand ([`xr_strike_hand_matrix`]).
+pub fn xr_attack_for(hand: usize, duration: std::time::Duration) {
+    *lock(&XR_STRIKE_HAND) = Some((hand, std::time::Instant::now() + duration));
+}
+
+/// The hand a smack attacks with now, if one does.
+fn xr_striking_hand() -> Option<usize> {
+    lock(&XR_STRIKE_HAND)
+        .filter(|(_, until)| std::time::Instant::now() < *until)
+        .map(|(hand, _)| hand)
+}
+
+/// While the game checks what a smack of this hand reaches, the hand that aims.
+static XR_PROBE_HAND: Mutex<Option<usize>> = Mutex::new(None);
+
+/// Aim from `hand` (or back to the usual hand with `None`) while checking a smack's reach.
+pub fn xr_probe_hand(hand: Option<usize>) {
+    *lock(&XR_PROBE_HAND) = hand;
+}
+
+/// The hand that aims the attack: the one whose smack is being checked or is hitting (the off
+/// hand too, when ambidextrous), else the main hand ([`xr_main_hand_matrix`]).
+pub fn xr_strike_hand_matrix() -> Option<glam::Mat4> {
+    match lock(&XR_PROBE_HAND).or_else(xr_striking_hand) {
+        Some(hand) => xr_hand_matrices()[hand],
+        None => xr_main_hand_matrix(),
+    }
 }
 
 static XR_CHAT: AtomicBool = AtomicBool::new(false);
@@ -538,7 +573,7 @@ pub fn xr_pad() -> PadState {
         pad.triggers[0] = pad.triggers[0].max(pad.triggers[1]);
         pad.triggers[1] = 0.0;
     }
-    if lock(&XR_SWING).attack_until.is_some_and(|t| now < t) {
+    if xr_striking_hand().is_some() {
         pad.triggers[1] = 1.0;
     }
     let gesture = lock(&XR_GESTURE_PRESS);

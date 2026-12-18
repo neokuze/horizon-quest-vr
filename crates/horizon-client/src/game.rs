@@ -3483,9 +3483,10 @@ impl Game<'_> {
             let eye = [x, y + f64::from(e.eye_height), z];
             return Some((eye, pick_view_vector(e.y_rot, e.x_rot)));
         }
-        // VR's QuestCraft mode (Vivecraft): from the right hand along the controller.
+        // VR's QuestCraft mode (Vivecraft): from the main hand along the controller (or the
+        // other hand while its smack hits, when ambidextrous).
         #[cfg(target_os = "android")]
-        if let Some(hand) = horizon_client_render::android_runtime::xr_main_hand_matrix() {
+        if let Some(hand) = horizon_client_render::android_runtime::xr_strike_hand_matrix() {
             let eye = self.eye_position()?;
             let at = hand.w_axis;
             let from =

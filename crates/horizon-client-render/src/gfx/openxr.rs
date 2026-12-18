@@ -229,15 +229,18 @@ impl Presenter {
                 [p.x, p.y, p.z, q.x, q.y, q.z, q.w]
             })
         }));
-        // The swing's tool tip, 30 cm out of the main controller (QuestCraft mode).
-        let tip = self.xr.aims()[main]
-            .filter(|_| crate::android_runtime::xr_controller_mode())
-            .map(|pose| {
+        // The swings' tool tips, 30 cm out of the controllers (QuestCraft mode): the main
+        // hand's, and the other's too when ambidextrous.
+        for (hand, aim) in self.xr.aims().into_iter().enumerate() {
+            let swings = crate::android_runtime::xr_controller_mode()
+                && (hand == main || settings.ambidextrous);
+            let tip = aim.filter(|_| swings).map(|pose| {
                 let (p, q) = (pose.position, pose.orientation);
                 glam::Vec3::new(p.x, p.y, p.z)
                     + glam::Quat::from_xyzw(q.x, q.y, q.z, q.w) * glam::Vec3::new(0.0, 0.0, -0.3)
             });
-        crate::android_runtime::add_xr_swing_tip(tip);
+            crate::android_runtime::add_xr_swing_tip(hand, tip);
+        }
         // The game now builds the hands at the controllers (`xr_hand_matrices`).
         renderer.xr_hand = None;
         crate::android_runtime::set_xr_pad(pad_from(controllers));

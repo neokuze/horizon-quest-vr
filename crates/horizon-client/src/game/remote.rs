@@ -7656,6 +7656,22 @@ impl Game<'_> {
         }
     }
 
+    /// VR (QuestCraft mode): a dig between two swings, kept while the hand holds the item it
+    /// began with. Not in vanilla, where letting go of attack stops the dig.
+    fn xr_dig_paused(&self) -> bool {
+        #[cfg(target_os = "android")]
+        if horizon_client_render::android_runtime::xr_controller_mode()
+            && self.camera_entity().is_none()
+        {
+            let held = self.main_hand_key();
+            return self
+                .remote
+                .as_ref()
+                .is_some_and(|r| r.is_destroying && r.destroying_item == held);
+        }
+        false
+    }
+
     /// `MultiPlayerGameMode.stopDestroyBlock`: aborts the break and starts the attack strength
     /// again, if one is running (`if (!isDestroying) return;`), and says whether it did. Only the
     /// progress goes: `destroyBlockPos` and `destroyingItem` keep the target, so a dig resumed on
@@ -9602,6 +9618,12 @@ impl Game<'_> {
                 self.mining = None;
             }
         } else {
+            // VR's swings (QuestCraft mode) dig a moment each: between them the dig only pauses,
+            // its cracks and progress kept (no ABORT, so the server's clock runs on too), until
+            // the next swing goes on with it or the hand's item changes.
+            if self.xr_dig_paused() {
+                return;
+            }
             // `stopDestroyBlock` returns at once for a break that is not running: a pick that
             // missed once a break stopped ends nothing, so the dig's accumulated progress stays
             // and goes on growing on the jumps that follow (#4124).

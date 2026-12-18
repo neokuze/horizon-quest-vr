@@ -39,6 +39,8 @@ pub struct Settings {
     pub real_bow: bool,
     /// The right stick turns (and looks); off, it does nothing, for playing turned with the body.
     pub right_stick: bool,
+    /// Either hand's swing breaks and hits (else only the main hand's).
+    pub ambidextrous: bool,
 }
 
 impl Default for Settings {
@@ -53,6 +55,7 @@ impl Default for Settings {
             real_shield: true,
             real_bow: true,
             right_stick: true,
+            ambidextrous: false,
         }
     }
 }
@@ -67,6 +70,7 @@ static SETTINGS: Mutex<Settings> = Mutex::new(Settings {
     real_shield: true,
     real_bow: true,
     right_stick: true,
+    ambidextrous: false,
 });
 
 fn lock() -> MutexGuard<'static, Settings> {
@@ -106,7 +110,7 @@ pub fn take_main_hand_flip() -> bool {
 }
 
 const FILE: &str = "horizon-vr.txt";
-const KEYS: [&str; 9] = [
+const KEYS: [&str; 10] = [
     "vrMode",
     "vrTurn",
     "vrVignette",
@@ -116,6 +120,7 @@ const KEYS: [&str; 9] = [
     "vrRealShield",
     "vrRealBow",
     "vrRightStick",
+    "vrAmbidextrous",
 ];
 
 struct Lines;
@@ -157,6 +162,7 @@ impl Store for Lines {
             "vrRealShield" => s.real_shield = flag(s.real_shield),
             "vrRealBow" => s.real_bow = flag(s.real_bow),
             "vrRightStick" => s.right_stick = flag(s.right_stick),
+            "vrAmbidextrous" => s.ambidextrous = flag(s.ambidextrous),
             _ => {}
         }
     }
@@ -183,6 +189,7 @@ impl Store for Lines {
         line("vrRealShield", text(s.real_shield));
         line("vrRealBow", text(s.real_bow));
         line("vrRightStick", text(s.right_stick));
+        line("vrAmbidextrous", text(s.ambidextrous));
     }
     fn is_default(&self) -> bool {
         get() == Settings::default()
@@ -196,7 +203,7 @@ struct VrPage;
 
 static PAGE: VrPage = VrPage;
 
-const ROWS: [&str; 10] = [
+const ROWS: [&str; 11] = [
     "horizon.vr.mode",
     "horizon.vr.main_hand",
     "horizon.vr.turn",
@@ -207,6 +214,7 @@ const ROWS: [&str; 10] = [
     "horizon.vr.real_shield",
     "horizon.vr.real_bow",
     "horizon.vr.right_stick",
+    "horizon.vr.ambidextrous",
 ];
 
 impl Page for VrPage {
@@ -274,6 +282,10 @@ impl Page for VrPage {
                 label: ROWS[9],
                 on: s.right_stick,
             },
+            Row::Toggle {
+                label: ROWS[10],
+                on: s.ambidextrous,
+            },
         ]);
     }
     fn act(&self, row: usize, act: Act) {
@@ -299,11 +311,12 @@ impl Page for VrPage {
             7 => update(|s| s.real_shield = !s.real_shield),
             8 => update(|s| s.real_bow = !s.real_bow),
             9 => update(|s| s.right_stick = !s.right_stick),
+            10 => update(|s| s.ambidextrous = !s.ambidextrous),
             _ => {}
         }
     }
     fn tooltip(&self, row: usize) -> Option<Label> {
-        const TIPS: [&str; 10] = [
+        const TIPS: [&str; 11] = [
             "horizon.vr.mode.tooltip",
             "horizon.vr.main_hand.tooltip",
             "horizon.vr.turn.tooltip",
@@ -314,6 +327,7 @@ impl Page for VrPage {
             "horizon.vr.real_shield.tooltip",
             "horizon.vr.real_bow.tooltip",
             "horizon.vr.right_stick.tooltip",
+            "horizon.vr.ambidextrous.tooltip",
         ];
         TIPS.get(row).map(|k| Label::Key(k))
     }

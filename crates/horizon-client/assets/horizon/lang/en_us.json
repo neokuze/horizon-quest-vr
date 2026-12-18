@@ -1253,5 +1253,7 @@
   "horizon.vr.real_bow": "Realistic Bow",
   "horizon.vr.real_bow.tooltip": "Nock with your other hand at the bow and draw the string back. Off: hold a trigger to draw and let go to shoot.",
   "horizon.vr.right_stick": "Right Stick",
-  "horizon.vr.right_stick.tooltip": "The right stick turns you. Off: it does nothing, so a bump can't turn you; turn with your body."
+  "horizon.vr.right_stick.tooltip": "The right stick turns you. Off: it does nothing, so a bump can't turn you; turn with your body.",
+  "horizon.vr.ambidextrous": "Ambidextrous",
+  "horizon.vr.ambidextrous.tooltip": "Swing either hand to break blocks and hit creatures, with the item in your main hand. Off: only the main hand's swing breaks and hits."
 }

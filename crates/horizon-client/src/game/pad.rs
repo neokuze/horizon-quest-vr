@@ -420,7 +420,19 @@ impl Game<'_> {
         // VR swing (Vivecraft): a smack that reaches a block or a creature within arm's
         // length of the hand hits it, as the trigger held for a moment.
         #[cfg(target_os = "android")]
-        if horizon_client_render::android_runtime::take_xr_swing() && !self.pad_in_menu() {
+        if let Some(hand) = horizon_client_render::android_runtime::take_xr_swing()
+            && !self.pad_in_menu()
+        {
+            use horizon_client_render::android_runtime as xr;
+            // What this hand's smack reaches, aimed from it (the other hand too, when
+            // ambidextrous); the item is still the main hand's, as the server knows it.
+            xr::xr_probe_hand(Some(hand));
+            let main = usize::from(!horizon_client_render::xr_settings::main_hand_left());
+            let buzz = if hand == main {
+                xr::XrHand::Main
+            } else {
+                xr::XrHand::Off
+            };
             // Vivecraft's reaches from the hand, by what it holds: the weapon's length for
             // blocks (its tip must get there), and for creatures the entity reach less the
             // arm (2.5 blocks with a sword, 62% of it with a tool, 16% with anything else).
@@ -447,12 +459,10 @@ impl Game<'_> {
             };
             // A little past the tip: the controller sits inside the hand.
             let block_reach: f64 = weapon + 0.15;
-            let block = self.aim().is_some_and(|(origin, _)| {
-                self.pick().is_some_and(|hit| {
-                    let d: f64 = (0..3).map(|i| (hit.point[i] - origin[i]).powi(2)).sum();
-                    d <= block_reach * block_reach
-                })
-            });
+            // From this hand's own ray (`pick` keeps the tick's hit, the main hand's).
+            let block = self
+                .aim()
+                .is_some_and(|(origin, dir)| self.clip_ray(origin, dir, block_reach).is_some());
             // A creature the blade passes near (Vivecraft's weapon sweeps, it doesn't point):
             // the nearest whose box, widened by the swing's slack, the line from the hand out
             // to the reach goes through; the hit then goes to it (`xr_strike_target`).
@@ -468,23 +478,14 @@ impl Game<'_> {
                     .pick_entity_hit_at()
                     .is_some_and(|(distance, id)| id.is_some() && distance <= creature);
             let reached = block || creature;
+            xr::xr_probe_hand(None);
             if creature {
-                horizon_client_render::android_runtime::xr_vibrate(
-                    horizon_client_render::android_runtime::XrHand::Main,
-                    0.9,
-                    0.08,
-                );
+                xr::xr_vibrate(buzz, 0.9, 0.08);
             } else if block {
-                horizon_client_render::android_runtime::xr_vibrate(
-                    horizon_client_render::android_runtime::XrHand::Main,
-                    0.45,
-                    0.04,
-                );
+                xr::xr_vibrate(buzz, 0.45, 0.04);
             }
             if reached {
-                horizon_client_render::android_runtime::xr_attack_for(
-                    std::time::Duration::from_millis(300),
-                );
+                xr::xr_attack_for(hand, std::time::Duration::from_millis(300));
             }
         }
         // VR room-scale: the head's walk across the room moves the player.
@@ -1311,7 +1312,7 @@ impl Game<'_> {
     fn xr_swept_creature(&self, reach: f64) -> Option<[f64; 3]> {
         /// How far beside the blade's line a creature still gets hit, in blocks.
         const SLACK: f64 = 0.35;
-        let hand = horizon_client_render::android_runtime::xr_main_hand_matrix()?;
+        let hand = horizon_client_render::android_runtime::xr_strike_hand_matrix()?;
         let eye = self.eye_position()?;
         let at = hand.w_axis;
         let from = [

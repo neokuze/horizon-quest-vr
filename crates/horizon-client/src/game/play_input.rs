@@ -234,6 +234,8 @@ impl Game<'_> {
                 }
                 Some((0, false))
             }
+            // VR's crouching with the body holds sneak while crouched, whatever the toggle.
+            KeyCode::ShiftLeft if source == Source::Body => Some((0, false)),
             KeyCode::ShiftLeft => Some((0, self.settings.toggle_crouch)),
             KeyCode::ControlLeft => Some((1, self.settings.toggle_sprint)),
             _ => None,
