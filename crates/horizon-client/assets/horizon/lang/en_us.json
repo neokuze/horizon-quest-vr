@@ -1255,5 +1255,7 @@
   "horizon.vr.right_stick": "Right Stick",
   "horizon.vr.right_stick.tooltip": "The right stick turns you. Off: it does nothing, so a bump can't turn you; turn with your body.",
   "horizon.vr.ambidextrous": "Ambidextrous",
-  "horizon.vr.ambidextrous.tooltip": "Swing either hand to break blocks and hit creatures, with the item in your main hand. Off: only the main hand's swing breaks and hits."
+  "horizon.vr.ambidextrous.tooltip": "Swing either hand to break blocks and hit creatures, with the item in your main hand. Off: only the main hand's swing breaks and hits.",
+  "horizon.vr.immersive": "Immersive Mode",
+  "horizon.vr.immersive.tooltip": "No cursor: the block and creature you aim at aren't outlined, and the trigger doesn't hit from afar. Get close and swing to break blocks and fight."
 }

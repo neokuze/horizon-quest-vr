@@ -361,13 +361,12 @@ pub fn xr_hand_matrices_any(any_mode: bool) -> [Option<glam::Mat4>; 2] {
 
 static XR_SWING: LazyLock<Mutex<[Swing; 2]>> = LazyLock::new(Mutex::default);
 
-/// Vivecraft's swing, per hand (left, right): the tool's tip (30 cm out of the controller) and
-/// how fast it went over the last third of a second; a smack is faster than 2.5 m/s.
+/// Vivecraft's swing, per hand (left, right): the tool's tip (30 cm out of the controller) over
+/// the last third of a second, whose average speed tells a smack (faster than 2.5 m/s).
 #[derive(Default)]
 struct Swing {
     tips: std::collections::VecDeque<(std::time::Instant, glam::Vec3)>,
-    fast: bool,
-    pending: bool,
+    speed: f32,
 }
 
 /// The hand (0 left, 1 right) whose smack reached something, and until when it attacks.
@@ -381,8 +380,7 @@ pub fn add_xr_swing_tip(hand: usize, tip: Option<glam::Vec3>) {
     let now = std::time::Instant::now();
     let Some(tip) = tip else {
         s.tips.clear();
-        s.fast = false;
-        s.pending = false;
+        s.speed = 0.0;
         return;
     };
     s.tips.push_back((now, tip));
@@ -403,20 +401,13 @@ pub fn add_xr_swing_tip(hand: usize, tip: Option<glam::Vec3>) {
         .tips
         .front()
         .map_or(0.0, |(t, _)| (now - *t).as_secs_f32());
-    let fast = span > 0.05 && path / span > 2.5;
-    if fast && !s.fast {
-        s.pending = true;
-    }
-    s.fast = fast;
+    s.speed = if span > 0.05 { path / span } else { 0.0 };
 }
 
-/// The hand (0 left, 1 right) whose smack started since the last call, the main hand first.
-pub fn take_xr_swing() -> Option<usize> {
-    let main = usize::from(!crate::xr_settings::main_hand_left());
-    let mut hands = lock(&XR_SWING);
-    [main, 1 - main]
-        .into_iter()
-        .find(|&h| std::mem::take(&mut hands[h].pending))
+/// How fast `hand`'s tool tip moved over the last third of a second, in metres a second (0
+/// when it doesn't swing).
+pub fn xr_swing_speed(hand: usize) -> f32 {
+    lock(&XR_SWING)[hand].speed
 }
 
 /// The smack of `hand` reached something: attack (the right trigger) for a moment, aimed from
@@ -432,18 +423,15 @@ fn xr_striking_hand() -> Option<usize> {
         .map(|(hand, _)| hand)
 }
 
-/// While the game checks what a smack of this hand reaches, the hand that aims.
-static XR_PROBE_HAND: Mutex<Option<usize>> = Mutex::new(None);
-
-/// Aim from `hand` (or back to the usual hand with `None`) while checking a smack's reach.
-pub fn xr_probe_hand(hand: Option<usize>) {
-    *lock(&XR_PROBE_HAND) = hand;
+/// Immersive mode is on, in VR's QuestCraft mode: no cursor, and only swings hit.
+pub fn xr_immersive() -> bool {
+    xr_active() && xr_controller_mode() && crate::xr_settings::get().immersive
 }
 
-/// The hand that aims the attack: the one whose smack is being checked or is hitting (the off
-/// hand too, when ambidextrous), else the main hand ([`xr_main_hand_matrix`]).
+/// The hand that aims the attack: the one whose smack is hitting (the off hand too, when
+/// ambidextrous), else the main hand ([`xr_main_hand_matrix`]).
 pub fn xr_strike_hand_matrix() -> Option<glam::Mat4> {
-    match lock(&XR_PROBE_HAND).or_else(xr_striking_hand) {
+    match xr_striking_hand() {
         Some(hand) => xr_hand_matrices()[hand],
         None => xr_main_hand_matrix(),
     }
@@ -571,6 +559,15 @@ pub fn xr_pad() -> PadState {
     // with it, the trigger doesn't attack. The other hand's trigger still works too.
     if XR_CROSSBOW.load(Ordering::Relaxed) {
         pad.triggers[0] = pad.triggers[0].max(pad.triggers[1]);
+        pad.triggers[1] = 0.0;
+    }
+    // Immersive mode: the main trigger doesn't attack or dig from afar (a bow's and a
+    // crossbow's triggers stay theirs); only a swing that gets there hits.
+    if crate::xr_settings::get().immersive
+        && xr_controller_mode()
+        && !XR_BOW.load(Ordering::Relaxed)
+        && !XR_CROSSBOW.load(Ordering::Relaxed)
+    {
         pad.triggers[1] = 0.0;
     }
     if xr_striking_hand().is_some() {

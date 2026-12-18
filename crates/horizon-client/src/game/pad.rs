@@ -417,77 +417,9 @@ impl Game<'_> {
                 self.open_chat("", false);
             }
         }
-        // VR swing (Vivecraft): a smack that reaches a block or a creature within arm's
-        // length of the hand hits it, as the trigger held for a moment.
+        // VR swings (Vivecraft-like): what the hands physically reach, they hit (`xr_swing`).
         #[cfg(target_os = "android")]
-        if let Some(hand) = horizon_client_render::android_runtime::take_xr_swing()
-            && !self.pad_in_menu()
-        {
-            use horizon_client_render::android_runtime as xr;
-            // What this hand's smack reaches, aimed from it (the other hand too, when
-            // ambidextrous); the item is still the main hand's, as the server knows it.
-            xr::xr_probe_hand(Some(hand));
-            let main = usize::from(!horizon_client_render::xr_settings::main_hand_left());
-            let buzz = if hand == main {
-                xr::XrHand::Main
-            } else {
-                xr::XrHand::Off
-            };
-            // Vivecraft's reaches from the hand, by what it holds: the weapon's length for
-            // blocks (its tip must get there), and for creatures the entity reach less the
-            // arm (2.5 blocks with a sword, 62% of it with a tool, 16% with anything else).
-            let held = self.held().map(|s| s.item.to_string());
-            let (weapon, creature) = match held.as_deref() {
-                Some(id)
-                    if id.ends_with("_sword")
-                        || id.ends_with("_spear")
-                        || id == "minecraft:trident"
-                        || id == "minecraft:mace" =>
-                {
-                    (0.6, 2.5)
-                }
-                Some(id)
-                    if ["_pickaxe", "_axe", "_shovel", "_hoe"]
-                        .iter()
-                        .any(|t| id.ends_with(t))
-                        || id == "minecraft:shears" =>
-                {
-                    (0.35, 1.55)
-                }
-                Some(_) => (0.1, 0.4),
-                None => (0.0, 0.3),
-            };
-            // A little past the tip: the controller sits inside the hand.
-            let block_reach: f64 = weapon + 0.15;
-            // From this hand's own ray (`pick` keeps the tick's hit, the main hand's).
-            let block = self
-                .aim()
-                .is_some_and(|(origin, dir)| self.clip_ray(origin, dir, block_reach).is_some());
-            // A creature the blade passes near (Vivecraft's weapon sweeps, it doesn't point):
-            // the nearest whose box, widened by the swing's slack, the line from the hand out
-            // to the reach goes through; the hit then goes to it (`xr_strike_target`).
-            let swept = self.xr_swept_creature(creature);
-            if let Some(center) = swept {
-                *XR_STRIKE
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                    Some((center, Instant::now() + Duration::from_millis(350)));
-            }
-            let creature = swept.is_some()
-                || self
-                    .pick_entity_hit_at()
-                    .is_some_and(|(distance, id)| id.is_some() && distance <= creature);
-            let reached = block || creature;
-            xr::xr_probe_hand(None);
-            if creature {
-                xr::xr_vibrate(buzz, 0.9, 0.08);
-            } else if block {
-                xr::xr_vibrate(buzz, 0.45, 0.04);
-            }
-            if reached {
-                xr::xr_attack_for(hand, std::time::Duration::from_millis(300));
-            }
-        }
+        self.xr_swings();
         // VR room-scale: the head's walk across the room moves the player.
         #[cfg(target_os = "android")]
         {
@@ -1294,6 +1226,14 @@ impl Game<'_> {
 #[cfg(target_os = "android")]
 static XR_STRIKE: std::sync::Mutex<Option<([f64; 3], Instant)>> = std::sync::Mutex::new(None);
 
+/// Aim the swing's hit at `at` for `duration` (`xr_swing`).
+#[cfg(target_os = "android")]
+pub(super) fn xr_strike_at(at: [f64; 3], duration: Duration) {
+    *XR_STRIKE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((at, Instant::now() + duration));
+}
+
 /// Where the hand's hit goes while a VR swing's strike lasts (`Game::aim` points there).
 #[cfg(target_os = "android")]
 pub(super) fn xr_strike_target() -> Option<[f64; 3]> {
@@ -1303,43 +1243,4 @@ pub(super) fn xr_strike_target() -> Option<[f64; 3]> {
     strike
         .filter(|(_, until)| Instant::now() < *until)
         .map(|(at, _)| at)
-}
-
-#[cfg(target_os = "android")]
-impl Game<'_> {
-    /// The creature a VR swing's blade sweeps past within `reach` of the hand: its box's
-    /// middle. Grass and flowers don't shield it; a wall does.
-    fn xr_swept_creature(&self, reach: f64) -> Option<[f64; 3]> {
-        /// How far beside the blade's line a creature still gets hit, in blocks.
-        const SLACK: f64 = 0.35;
-        let hand = horizon_client_render::android_runtime::xr_strike_hand_matrix()?;
-        let eye = self.eye_position()?;
-        let at = hand.w_axis;
-        let from = [
-            eye[0] + f64::from(at.x),
-            eye[1] + f64::from(at.y),
-            eye[2] + f64::from(at.z),
-        ];
-        let dir = (-hand.z_axis.truncate()).normalize_or_zero();
-        if dir == glam::Vec3::ZERO {
-            return None;
-        }
-        let dir = [f64::from(dir.x), f64::from(dir.y), f64::from(dir.z)];
-        let mut best: Option<(f64, [f64; 3])> = None;
-        for m in &self.mobs {
-            if m.removed || Some(m.id) == self.riding || Some(m.id) == self.remote_camera_id() {
-                continue;
-            }
-            let b = m.bounds();
-            let wide = b.inflate(horizon_core::geometry::Vec3::new(SLACK, SLACK, SLACK));
-            if let Some(t) = super::ray_box(from, dir, reach, wide)
-                && best.is_none_or(|(d, _)| t < d)
-            {
-                let c = b.center();
-                best = Some((t, [c.x, c.y, c.z]));
-            }
-        }
-        let (t, center) = best?;
-        self.xr_before_hard_block(t).then_some(center)
-    }
 }

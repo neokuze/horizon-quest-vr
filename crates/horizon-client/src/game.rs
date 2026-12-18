@@ -359,6 +359,8 @@ mod options;
 mod ordered_tick;
 mod packs;
 mod pad;
+#[cfg(target_os = "android")]
+mod xr_swing;
 mod pad_actions;
 #[cfg(target_os = "android")]
 mod android_ime;
@@ -3539,6 +3541,14 @@ impl Game<'_> {
         #[cfg(target_os = "android")]
         if self.camera_entity().is_none() {
             return horizon_client_render::android_runtime::xr_main_hand_matrix().is_some();
+        }
+        false
+    }
+    /// VR's immersive mode (no cursor, only swings hit) is on.
+    pub(super) fn xr_immersive(&self) -> bool {
+        #[cfg(target_os = "android")]
+        if self.camera_entity().is_none() {
+            return horizon_client_render::android_runtime::xr_immersive();
         }
         false
     }
@@ -9512,7 +9522,9 @@ impl Game<'_> {
         // screen does not hide it: vanilla checks the HUD and the game mode, not the screen.
         let adventure = self.mode == horizon_client::command::args::GameMode::Adventure;
         let can_build = self.may_build() || adventure;
-        let outline = if block_outline_drawn(
+        // VR's immersive mode has no cursor: nothing aimed at is outlined.
+        let outline = if !self.xr_immersive()
+            && block_outline_drawn(
             self.ui.hide_gui,
             self.entity_targeted(),
             can_build,
@@ -9584,7 +9596,7 @@ impl Game<'_> {
             Vec::new()
         };
         // VR's guide selector: the creature the hand points at gets its box outlined.
-        let xr_guide = self.xr_guide();
+        let xr_guide = self.xr_guide() && !self.xr_immersive();
         let (outline, xr_on_creature) = match (xr_guide, outline.is_empty()) {
             (true, true) if !self.ui.hide_gui && !self.shows_panorama() => {
                 match self.xr_target_box() {

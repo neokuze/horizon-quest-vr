@@ -1073,5 +1073,7 @@
   "horizon.vr.right_stick": "Joystick derecho",
   "horizon.vr.right_stick.tooltip": "El joystick derecho te gira. Desactivado: no hace nada y un roce no te gira; gira con el cuerpo.",
   "horizon.vr.ambidextrous": "Ambidiestro",
-  "horizon.vr.ambidextrous.tooltip": "Golpea con cualquiera de las dos manos para romper bloques y atacar, con el objeto de tu mano principal. Desactivado: solo golpea la mano principal."
+  "horizon.vr.ambidextrous.tooltip": "Golpea con cualquiera de las dos manos para romper bloques y atacar, con el objeto de tu mano principal. Desactivado: solo golpea la mano principal.",
+  "horizon.vr.immersive": "Modo inmersivo",
+  "horizon.vr.immersive.tooltip": "Sin cursor: el bloque y la criatura a los que apuntas no se resaltan, y el gatillo no golpea de lejos. Acércate y golpea con la mano para romper bloques y pelear."
 }
