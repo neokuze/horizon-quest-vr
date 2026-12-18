@@ -371,7 +371,10 @@ public class ProfileActivity extends Activity implements View.OnClickListener {
         refreshAccount();
         updateModel();
         showPreview();
-        if (!Storage.asked(this) && !Storage.inShared(this)) {
+        // Horizon Quest (a renamed build) doesn't ask on the first start: on a headset the app's
+        // own folder is enough; the folder button still offers the shared folder.
+        boolean renamed = !"dev.horizonlab.horizon".equals(getPackageName());
+        if (!renamed && !Storage.asked(this) && !Storage.inShared(this)) {
             screen.post(this::askSharedFolder);
         }
     }
