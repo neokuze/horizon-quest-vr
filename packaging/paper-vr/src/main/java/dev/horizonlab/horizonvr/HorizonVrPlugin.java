@@ -49,16 +49,22 @@ public final class HorizonVrPlugin extends JavaPlugin implements PluginMessageLi
     }
 
     private final Map<UUID, VrPlayer> players = new HashMap<>();
+    private Screens screens;
 
     @Override
     public void onEnable() {
         getServer().getMessenger().registerIncomingPluginChannel(this, CHANNEL, this);
         getServer().getMessenger().registerOutgoingPluginChannel(this, CHANNEL);
         getServer().getPluginManager().registerEvents(this, this);
+        screens = new Screens(this);
+        screens.enable();
     }
 
     @Override
     public void onDisable() {
+        if (screens != null) {
+            screens.disable();
+        }
         getServer().getMessenger().unregisterIncomingPluginChannel(this);
         getServer().getMessenger().unregisterOutgoingPluginChannel(this);
         players.clear();

@@ -44,6 +44,8 @@ pub struct Settings {
     /// Immersive mode: no cursor (no outline on the block or creature aimed at) and the
     /// trigger doesn't attack or dig from afar; only a real swing that gets there hits.
     pub immersive: bool,
+    /// Video screens (game/video_screens.rs) play their links; off, they show only the cloth.
+    pub screens: bool,
 }
 
 impl Default for Settings {
@@ -60,6 +62,7 @@ impl Default for Settings {
             right_stick: true,
             ambidextrous: false,
             immersive: false,
+            screens: true,
         }
     }
 }
@@ -76,6 +79,7 @@ static SETTINGS: Mutex<Settings> = Mutex::new(Settings {
     right_stick: true,
     ambidextrous: false,
     immersive: false,
+    screens: true,
 });
 
 fn lock() -> MutexGuard<'static, Settings> {
@@ -115,7 +119,7 @@ pub fn take_main_hand_flip() -> bool {
 }
 
 const FILE: &str = "horizon-vr.txt";
-const KEYS: [&str; 11] = [
+const KEYS: [&str; 12] = [
     "vrMode",
     "vrTurn",
     "vrVignette",
@@ -127,6 +131,7 @@ const KEYS: [&str; 11] = [
     "vrRightStick",
     "vrAmbidextrous",
     "vrImmersive",
+    "vrScreens",
 ];
 
 struct Lines;
@@ -170,6 +175,7 @@ impl Store for Lines {
             "vrRightStick" => s.right_stick = flag(s.right_stick),
             "vrAmbidextrous" => s.ambidextrous = flag(s.ambidextrous),
             "vrImmersive" => s.immersive = flag(s.immersive),
+            "vrScreens" => s.screens = flag(s.screens),
             _ => {}
         }
     }
@@ -198,6 +204,7 @@ impl Store for Lines {
         line("vrRightStick", text(s.right_stick));
         line("vrAmbidextrous", text(s.ambidextrous));
         line("vrImmersive", text(s.immersive));
+        line("vrScreens", text(s.screens));
     }
     fn is_default(&self) -> bool {
         get() == Settings::default()
@@ -211,7 +218,7 @@ struct VrPage;
 
 static PAGE: VrPage = VrPage;
 
-const ROWS: [&str; 12] = [
+const ROWS: [&str; 13] = [
     "horizon.vr.mode",
     "horizon.vr.main_hand",
     "horizon.vr.turn",
@@ -224,6 +231,7 @@ const ROWS: [&str; 12] = [
     "horizon.vr.right_stick",
     "horizon.vr.ambidextrous",
     "horizon.vr.immersive",
+    "horizon.vr.screens",
 ];
 
 impl Page for VrPage {
@@ -299,6 +307,10 @@ impl Page for VrPage {
                 label: ROWS[11],
                 on: s.immersive,
             },
+            Row::Toggle {
+                label: ROWS[12],
+                on: s.screens,
+            },
         ]);
     }
     fn act(&self, row: usize, act: Act) {
@@ -326,11 +338,12 @@ impl Page for VrPage {
             9 => update(|s| s.right_stick = !s.right_stick),
             10 => update(|s| s.ambidextrous = !s.ambidextrous),
             11 => update(|s| s.immersive = !s.immersive),
+            12 => update(|s| s.screens = !s.screens),
             _ => {}
         }
     }
     fn tooltip(&self, row: usize) -> Option<Label> {
-        const TIPS: [&str; 12] = [
+        const TIPS: [&str; 13] = [
             "horizon.vr.mode.tooltip",
             "horizon.vr.main_hand.tooltip",
             "horizon.vr.turn.tooltip",
@@ -343,6 +356,7 @@ impl Page for VrPage {
             "horizon.vr.right_stick.tooltip",
             "horizon.vr.ambidextrous.tooltip",
             "horizon.vr.immersive.tooltip",
+            "horizon.vr.screens.tooltip",
         ];
         TIPS.get(row).map(|k| Label::Key(k))
     }

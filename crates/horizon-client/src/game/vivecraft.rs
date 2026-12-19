@@ -125,7 +125,7 @@ impl Game<'_> {
             // Plugin servers send on a channel only to clients that registered it.
             self.send(S::CustomPayload(CustomPayload {
                 channel: "minecraft:register".into(),
-                data: CHANNEL.as_bytes().to_vec(),
+                data: format!("{CHANNEL}\0{}", super::video_screens::CHANNEL).into_bytes(),
             }));
             let mut w = Writer::new();
             w.u8(id::VERSION);

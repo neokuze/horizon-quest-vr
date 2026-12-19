@@ -753,6 +753,10 @@ impl Game<'_> {
             }
             self.finish_entity_occlusion(culling, f, out, entity_start);
             let cull_contents = culling.checks_vertices();
+            // Under a video screen, the screen shows instead of the cloth.
+            if self.video_screen_covers(f.pos, f.facing) {
+                continue;
+            }
             if let Some(stack) = &f.item {
                 let mut canceled = false;
                 self.native_render_item_in_frame(f.id, f.pos, stack, &mut canceled);

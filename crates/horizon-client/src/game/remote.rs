@@ -3256,6 +3256,10 @@ impl Game<'_> {
             C::CustomPayload(p) if p.channel == super::vivecraft::CHANNEL => {
                 self.vivecraft_packet(&p.data);
             }
+            // HorizonVR's video screens (game/video_screens.rs).
+            C::CustomPayload(p) if p.channel == super::video_screens::CHANNEL => {
+                self.video_screens_packet(&p.data);
+            }
             // A native mod's server half to its client half.
             C::CustomPayload(p) if p.channel == horizon_protocol::mod_net::CHANNEL => {
                 self.remote_native_net(&p.data);
@@ -3290,6 +3294,7 @@ impl Game<'_> {
             }
             C::Login(p) => {
                 self.vivecraft_reset();
+                self.video_screens_reset();
                 self.test_highlights.clear();
                 self.forget_synced_recipes();
                 self.level.hardcore = p.hardcore;
@@ -6195,6 +6200,7 @@ impl Game<'_> {
         }
         self.tick_chat_session();
         self.tick_vivecraft();
+        self.tick_video_screens();
         // Minecraft.tick sends this even when the player cannot tick yet,
         // including while waiting for chunks. Keep it outside early returns.
         if self.remote.as_ref().is_some_and(Remote::has_level) {

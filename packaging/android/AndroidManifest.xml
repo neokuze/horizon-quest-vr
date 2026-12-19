@@ -24,6 +24,7 @@
         android:debuggable="false"
         android:allowBackup="false"
         android:hasCode="true"
+        android:usesCleartextTraffic="true"
         android:extractNativeLibs="true"
         android:largeHeap="true"
         android:allowNativeHeapPointerTagging="false"

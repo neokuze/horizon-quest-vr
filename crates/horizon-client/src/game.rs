@@ -495,6 +495,7 @@ mod vault;
 mod vehicle_teleport;
 mod villagers;
 mod vivecraft;
+mod video_screens;
 mod wandering_trader;
 mod weather;
 mod win;
@@ -2260,6 +2261,7 @@ struct Game<'a> {
     mining: Option<Mining>,
     /// Vivecraft's network: this window's VR pose for the server, others' for their models.
     vivecraft: vivecraft::Vivecraft,
+    video_screens: video_screens::VideoScreens,
     /// The other players' cracks (`LevelRenderer.destroyingBlocks`): breaker id to the block,
     /// the stage (0..=9) and the game time it last changed.
     destroying: HashMap<i32, ([i32; 3], u8, i64)>,
@@ -7396,6 +7398,9 @@ impl Game<'_> {
         self.mark_entity(out.len(), "minecraft:item_frame");
         self.frame_geometry(camera, &mut out);
         self.mark_motion(out.len(), 0);
+        self.mark_entity(out.len(), "");
+        self.video_screen_geometry(camera, &mut out);
+        self.mark_motion(out.len(), 0);
         self.mark_entity(out.len(), "minecraft:armor_stand");
         self.armor_stand_geometry(camera, alpha, &mut out);
         self.mark_motion(out.len(), 0);
@@ -11708,6 +11713,7 @@ impl<'a> Game<'a> {
             scratch_slot: None,
             mining: None,
             vivecraft: Default::default(),
+            video_screens: Default::default(),
             destroying: HashMap::new(),
             destroy_delay: 0,
             use_delay: 0,

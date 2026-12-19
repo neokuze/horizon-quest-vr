@@ -224,6 +224,16 @@ public class HorizonActivity extends NativeActivity {
      * Only this explicit path ends the process: opening Profile or Files, or the system
      * recreating the activity, never does.
      */
+    /** A video screen's player (ScreenVideo), from game/video_screens.rs. */
+    public int videoCommand(int slot, int op, String url, float value) {
+        return ScreenVideo.command(slot, op, url == null ? "" : url, value);
+    }
+
+    /** Copies a video screen's newest frame into {@code dst}: 1 if there was one. */
+    public int videoFrame(int slot, java.nio.ByteBuffer dst) {
+        return ScreenVideo.frame(slot, dst);
+    }
+
     public void quit() {
         quitting = true;
         runOnUiThread(new Runnable() {

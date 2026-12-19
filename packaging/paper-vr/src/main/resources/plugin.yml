@@ -4,3 +4,8 @@ main: dev.horizonlab.horizonvr.HorizonVrPlugin
 api-version: '26.3'
 description: Shows Horizon Quest VR players' head and hands to everyone (vivecraft:data relay).
 website: https://github.com/neokuze/horizon-quest-vr
+commands:
+  pantalla:
+    description: Controls a video screen made of screen cloth.
+    usage: /pantalla [name] <link | pausa | play | quitar | inicio | adelantar s | atras s | volumen 0-100 | publica | privada | lista | tela>
+    aliases: [screen]

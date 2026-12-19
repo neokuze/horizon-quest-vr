@@ -162,6 +162,17 @@ pub const PACK_ICON_SIZE: u32 = 128;
 /// Atlas slots for armour trim textures made at run time (`trims`), each the
 /// size of the largest trim texture.
 pub const TRIM_SLOTS: usize = 32;
+/// Atlas slots for the video screens (game/video_screens.rs), one per screen
+/// playing nearby; each frame of its video is drawn letterboxed into one.
+pub const VIDEO_SLOTS: usize = 4;
+/// A video slot's size: 16:9.
+pub const VIDEO_SLOT_SIZE: (u32, u32) = (512, 288);
+/// The atlas sprite of video slot `slot`.
+pub fn video_slot_sprite(slot: usize) -> Option<&'static str> {
+    static NAMES: std::sync::LazyLock<Vec<String>> =
+        std::sync::LazyLock::new(|| (0..VIDEO_SLOTS).map(|i| format!("horizon/video{i}")).collect());
+    NAMES.get(slot).map(String::as_str)
+}
 pub fn decode(path: &Path) -> Result<(u32, u32, Vec<u8>)> {
     decode_bytes(&horizon_core::prepared_files::read(path)?)
 }
@@ -946,6 +957,10 @@ impl HudAtlas {
                 PACK_ICON_SIZE,
                 Vec::new(),
             ));
+        }
+        for i in 0..VIDEO_SLOTS {
+            let name = video_slot_sprite(i).unwrap_or_default();
+            images.push((name.into(), VIDEO_SLOT_SIZE.0, VIDEO_SLOT_SIZE.1, Vec::new()));
         }
         // The on-screen keyboard's text and corner masks (ui_theme), rasterized at run time.
         images.push(("horizon/ui-text".into(), 2048, 1024, Vec::new()));
