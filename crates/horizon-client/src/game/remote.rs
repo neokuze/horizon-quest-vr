@@ -8781,6 +8781,39 @@ impl Game<'_> {
         })
     }
 
+    /// The rotation `UseItem` carries: the server's `handleUseItem` turns the player to it and the
+    /// item aims from the eyes along it (a bucket's own ray, a boat, a throw). In VR's QuestCraft
+    /// mode the client aims from the hand, so the server gets the look from the eyes to what the
+    /// hand points at (just inside it), or the hand's direction when it points at nothing;
+    /// otherwise the player's own look.
+    fn use_item_rotation(&self, item: &str) -> (f32, f32) {
+        if self.xr_hand_aim()
+            && let Some((_, dir)) = self.aim()
+            && let Some(eye) = self.eye_position()
+        {
+            let hit = if item == "minecraft:bucket" {
+                self.bucket_hit()
+            } else {
+                self.pick()
+            };
+            let look = match hit {
+                Some(hit) => {
+                    let into: [f64; 3] =
+                        std::array::from_fn(|i| hit.point[i] - f64::from(hit.face[i]) * 0.01);
+                    let to: [f64; 3] = std::array::from_fn(|i| into[i] - eye[i]);
+                    let length = to.iter().map(|v| v * v).sum::<f64>().sqrt();
+                    if length > 1e-6 { to.map(|v| v / length) } else { dir }
+                }
+                None => dir,
+            };
+            // `Entity.calculateViewVector` inverted.
+            let yaw = (-look[0]).atan2(look[2]).to_degrees() as f32;
+            let pitch = (-look[1]).clamp(-1.0, 1.0).asin().to_degrees() as f32;
+            return (yaw, pitch);
+        }
+        (self.yaw, self.pitch)
+    }
+
     /// MultiPlayerGameMode.useItem for `hand`, if it holds something: whether
     /// the click ends there, as far as this client can tell (`use_ends_click`).
     fn remote_use_item(&mut self, hand: Hand) -> bool {
@@ -8793,11 +8826,12 @@ impl Game<'_> {
             return false;
         }
         let seq = self.next_sequence();
+        let (yaw, pitch) = self.use_item_rotation(&held.item);
         self.send(S::UseItem(play::UseItem {
             hand: hand_id(hand),
             sequence: seq,
-            yaw: self.yaw,
-            pitch: self.pitch,
+            yaw,
+            pitch,
         }));
         let Some(info) = self.items().get(&held.item).cloned() else {
             return false;
