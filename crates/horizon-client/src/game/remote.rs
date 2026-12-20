@@ -7663,11 +7663,13 @@ impl Game<'_> {
     }
 
     /// VR (QuestCraft mode): a dig between two swings, kept while the hand holds the item it
-    /// began with. Not in vanilla, where letting go of attack stops the dig.
+    /// began with and the stick doesn't walk away (turning the head keeps it). Not in vanilla,
+    /// where letting go of attack stops the dig.
     fn xr_dig_paused(&self) -> bool {
         #[cfg(target_os = "android")]
         if horizon_client_render::android_runtime::xr_controller_mode()
             && self.camera_entity().is_none()
+            && self.input_move().is_none()
         {
             let held = self.main_hand_key();
             return self
@@ -7944,6 +7946,11 @@ impl Game<'_> {
     }
     /// Minecraft.startUseItem: use one crosshair target, then the item itself.
     fn remote_use(&mut self) {
+        // VR: a dig paused between swings is no break in progress; using (a door, a bucket)
+        // ends it first, or the use below would never come.
+        if self.xr_dig_paused() && self.stop_remote_mining() {
+            self.mining = None;
+        }
         // Minecraft.startUseItem returns before resetting rightClickDelay
         // while a survival block break is active.
         if self.remote.as_ref().is_some_and(|r| r.is_destroying) {
