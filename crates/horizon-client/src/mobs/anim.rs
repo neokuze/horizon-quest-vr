@@ -1149,9 +1149,17 @@ fn vr_arms_toward(p: &mut Poses, hands: [[f32; 3]; 2], body_yaw: f32, crouching:
         if d == glam::Vec3::ZERO {
             continue;
         }
+        // Two turns point the arm there: (x, y) and (-x, y + 180°), the second rolled half a
+        // turn about the arm. The one with y within ±90° is vanilla's (an arm raised ahead is a
+        // negative x and no y), so the held item isn't upside down.
+        let (mut x, mut y) = (d.y.clamp(-1.0, 1.0).acos(), d.x.atan2(d.z));
+        if y.abs() > std::f32::consts::FRAC_PI_2 {
+            x = -x;
+            y -= std::f32::consts::PI.copysign(y);
+        }
         p.zrot(part, 0.0);
-        p.xrot(part, d.y.clamp(-1.0, 1.0).acos());
-        p.yrot(part, d.x.atan2(d.z));
+        p.xrot(part, x);
+        p.yrot(part, y);
     }
 }
 
